@@ -1,0 +1,427 @@
+"""滑桿計算頁的計算部分：讀專案的一個 Python 檔，檢查、計算、掃描、匯出參數。畫面在 calc_page.py。
+
+專案檔要有：
+    TITLE    標題
+    INPUTS   {名稱: Input(標籤, 預設值, 下限, 上限, 單位, …)}
+    OUTPUTS  {名稱: Output(標籤, 單位, …)}；lo、hi 是合格範圍，超出時標 ⚠
+    compute(p) → dict    p.名稱 取輸入值；要回傳 OUTPUTS 的每一項，可以多回傳給 scene 用的東西
+可以有：
+    PLOTS    [Plot(標題, x=輸入名稱, y=[輸出名稱])]
+    scene(p, r) → [Box, Rod, Line, Sheet, Ball, Label, Part]    3D，mm；r.名稱 取 compute 的結果
+    PARTS    {名稱: Cad(step=…, labels=[…])}    正式 CAD 模型，由 scene 回傳的 Part(名稱, …) 擺位置
+    VIEW     (x, y, z) 從哪個方向看
+
+這裡只讀專案檔，不會改它。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import sys
+import traceback
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+from .config import ConfigError
+
+SCHEMA = "cad-motion-params/1"
+
+
+class CalcError(ValueError):
+    """這組輸入算不出來。"""
+
+
+# ---- 專案檔用的宣告 ----
+@dataclass(frozen=True)
+class Input:
+    label: str
+    value: float
+    lo: float
+    hi: float
+    unit: str = ""
+    step: float | None = None               # 省略＝範圍的 1/100 左右
+    group: str = "輸入"
+    note: str = ""                          # 出處，滑鼠停在滑桿上會顯示
+
+    @property
+    def tick(self) -> float:
+        if self.step:
+            return self.step
+        raw = (self.hi - self.lo) / 100
+        ten = 10 ** math.floor(math.log10(raw))
+        return next(m * ten for m in (1, 2, 5, 10) if m * ten >= raw * 0.999)
+
+
+@dataclass(frozen=True)
+class Output:
+    label: str
+    unit: str = ""
+    lo: float | None = None
+    hi: float | None = None
+    digits: int = 1
+    group: str = "結果"
+    note: str = ""                          # 超出範圍時顯示的原因
+
+    def problem(self, v: float) -> str:
+        why = f"（{self.note}）" if self.note else ""
+        if self.lo is not None and v < self.lo - 1e-9:
+            return f"要 ≥ {self.lo:g}{why}"
+        if self.hi is not None and v > self.hi + 1e-9:
+            return f"要 ≤ {self.hi:g}{why}"
+        return ""
+
+
+@dataclass(frozen=True)
+class Plot:
+    title: str
+    x: str
+    y: list[str]
+
+
+# ---- 簡化 3D（mm）----
+@dataclass(frozen=True)
+class Box:
+    size: tuple
+    at: tuple                               # 中心
+    color: str = "#B8BCC2"
+    axis: tuple = (1, 0, 0)
+    deg: float = 0.0                        # 繞 axis 轉幾度（右手定則）
+    opacity: float | None = None
+
+
+@dataclass(frozen=True)
+class Rod:
+    a: tuple
+    b: tuple
+    width: float = 10.0
+    color: str = "#B8BCC2"
+
+
+@dataclass(frozen=True)
+class Line:
+    points: list
+    color: str = "#333333"
+    width: float = 3.0                      # 畫面上的像素
+
+
+@dataclass(frozen=True)
+class Sheet:
+    corners: list                           # 依序 3 個以上的點，凸多邊形
+    color: str = "#FFFFFF"
+    opacity: float | None = None
+
+
+@dataclass(frozen=True)
+class Ball:
+    at: tuple
+    r: float = 10.0
+    color: str = "#2E7DD7"
+
+
+@dataclass(frozen=True)
+class Label:
+    text: str
+    at: tuple
+
+
+# ---- 正式 CAD 模型 ----
+@dataclass(frozen=True)
+class Cad:
+    """PARTS 的一項：CAD 檔裡一起移動的零件。檔案路徑從計算檔的資料夾算起。"""
+
+    step: str | None = None                 # step、stl 剛好寫一個
+    stl: str | None = None
+    labels: tuple | list = ("*",)           # STEP 裡的零件名稱，可用 * ?
+    color: str = "#B8BCC2"
+    colors: dict = field(default_factory=dict)      # {零件名稱: 顏色}，由前往後第一個符合的算數
+    opacity: float | None = None
+    label: str = ""                         # 畫面上叫什麼；省略＝PARTS 的名稱
+    scale: float = 1.0                      # 只給 stl：單位不是 mm 時
+
+
+@dataclass(frozen=True)
+class Part:
+    """scene 用：把 PARTS 的一項從 CAD 檔裡的位置，先繞 about 轉 deg 度，再移動 shift。
+
+    CAD 的形狀不會跟著滑桿變。尺寸改到這個零件時，why 寫原因，畫面就改畫 instead 並說明。
+    """
+
+    name: str
+    deg: float = 0.0
+    about: tuple = (0, 0, 0)
+    axis: tuple = (1, 0, 0)                 # 右手定則
+    shift: tuple = (0, 0, 0)
+    instead: tuple | list = ()              # 簡化外形：沒有 CAD 檔、關掉 CAD，或 why 有寫時畫這個
+    why: str = ""
+
+    def place(self):
+        """(R, t)：新位置＝R @ 舊位置 + t，mm。"""
+        import numpy as np
+        from scipy.spatial.transform import Rotation
+
+        a = np.array(self.axis, float)
+        R = Rotation.from_rotvec(a / np.linalg.norm(a) * math.radians(self.deg)).as_matrix()
+        o = np.array(self.about, float)
+        return R, o + np.array(self.shift, float) - R @ o
+
+
+SHAPES = (Box, Rod, Line, Sheet, Ball, Label, Part)
+
+
+def simple(shapes) -> list:
+    """Part 全部換成簡化外形。"""
+    return [q for s in shapes for q in (s.instead if isinstance(s, Part) else [s])]
+
+
+# ---- 載入 ----
+def _num(v) -> bool:
+    try:
+        return not isinstance(v, bool) and math.isfinite(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+@dataclass
+class Calc:
+    path: Path
+    title: str
+    inputs: dict[str, Input]
+    outputs: dict[str, Output]
+    fn: object
+    plots: list[Plot] = field(default_factory=list)
+    scene_fn: object = None
+    view: tuple = (1.0, 1.0, 0.5)
+    parts: dict[str, Cad] = field(default_factory=dict)
+
+    @property
+    def defaults(self) -> dict[str, float]:
+        return {k: float(i.value) for k, i in self.inputs.items()}
+
+    def _call(self, fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:                  # 專案的公式什麼錯都可能有，要指出是哪一行
+            rows = [f.lineno for f in traceback.extract_tb(e.__traceback__) if Path(f.filename) == self.path]
+            text = {"ZeroDivisionError": "除以 0", "math domain error": "超出數學函式的範圍（例如負數開根號）"}
+            msg = text.get(type(e).__name__) or text.get(str(e)) or (str(e) if type(e) is ValueError else f"{type(e).__name__}：{e}")
+            raise CalcError(f"{msg}（{self.path.name}{f' 第 {rows[-1]} 行' if rows else ''}）") from e
+
+    def run(self, values: dict[str, float]) -> dict:
+        """compute 的完整結果；OUTPUTS 的每一項都是有限的數字，否則 CalcError。"""
+        r = self._call(self.fn, SimpleNamespace(**values))
+        if not isinstance(r, dict):
+            raise CalcError("compute 要回傳 dict")
+        if miss := [k for k in self.outputs if k not in r]:
+            raise CalcError("compute 沒有回傳：" + "、".join(miss))
+        if bad := [k for k in self.outputs if not _num(r[k])]:
+            raise CalcError("不是有限的數字：" + "、".join(f"{k}＝{r[k]!r}" for k in bad))
+        return {**r, **{k: float(r[k]) for k in self.outputs}}
+
+    def shapes(self, values, result) -> list:
+        if not self.scene_fn:
+            return []
+        out = list(self._call(self.scene_fn, SimpleNamespace(**values), SimpleNamespace(**result)))
+        if bad := [s for s in out if not isinstance(s, SHAPES)]:
+            raise CalcError(f"scene 只能回傳 Box、Rod、Line、Sheet、Ball、Label、Part，不能是 {type(bad[0]).__name__}")
+        used = [s.name for s in out if isinstance(s, Part)]
+        if bad := [n for n in used if n not in self.parts]:
+            raise CalcError(f"scene 用了 Part({bad[0]!r})，但 PARTS 沒有這一項")
+        if len(set(used)) < len(used):
+            raise CalcError(f"scene 裡 Part({next(n for n in used if used.count(n) > 1)!r}) 出現兩次")
+        if any(isinstance(q, Part) for q in simple(out)):
+            raise CalcError("Part 的 instead 只能放簡化外形，不能再放 Part")
+        return out
+
+    def pieces(self) -> list:
+        """PARTS 的每個實體（geometry.Piece），CAD 檔裡的位置，mm。快取在計算檔旁的 out/cache/。"""
+        from .config import Source
+        from .geometry import load_pieces
+
+        src = {n: Source(**({"step": c.step, "labels": list(c.labels)} if c.step else {"stl": c.stl, "scale": c.scale})) for n, c in self.parts.items()}
+        cfg = SimpleNamespace(_dir=self.path.parent, parts={n: SimpleNamespace(source=[s]) for n, s in src.items()})
+        try:
+            return load_pieces(cfg)
+        except ConfigError as e:                # 錯誤訊息改成計算檔裡的寫法
+            raise ConfigError(str(e).replace("parts.", "PARTS.").replace(".source.", ".")) from None
+
+    def cad(self) -> dict[str, list]:
+        """{PARTS 名稱: [(顏色, 頂點, 三角形)]}。"""
+        from fnmatch import fnmatchcase
+
+        out = {}
+        for q in self.pieces():
+            c = self.parts[q.part]
+            out.setdefault(q.part, []).append((next((v for k, v in c.colors.items() if fnmatchcase(q.label, k)), c.color), q.v, q.f))
+        return out
+
+    def problems(self, result) -> dict[str, str]:
+        return {k: t for k, o in self.outputs.items() if (t := o.problem(result[k]))}
+
+    def grid(self, x: str, n: int = 61) -> list[float]:
+        i = self.inputs[x]
+        return [i.lo + (i.hi - i.lo) * k / (n - 1) for k in range(n)]
+
+    def sweep(self, x: str, values, n: int = 61):
+        """只改 x，其他輸入不變。逐點產生 (x 值, 結果)；算不出來的點結果是 None。"""
+        for v in self.grid(x, n):
+            try:
+                yield v, self.run({**values, x: v})
+            except CalcError:
+                yield v, None
+
+    # ---- 參數 JSON ----
+    def params(self, values) -> dict:
+        r = self.run(values)
+        bad = self.problems(r)
+        return {
+            "schema": SCHEMA, "title": self.title, "calc": self.path.name, "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "inputs": {k: {"label": i.label, "value": values[k], "unit": i.unit, "default": i.value} for k, i in self.inputs.items()},
+            "outputs": {k: {"label": o.label, "value": r[k], "unit": o.unit, "ok": k not in bad} | ({"problem": bad[k]} if k in bad else {})
+                        for k, o in self.outputs.items()},
+        }
+
+    def dumps(self, values) -> str:
+        return json.dumps(self.params(values), ensure_ascii=False, indent=2) + "\n"
+
+    def save(self, values, path: Path | None = None) -> Path:
+        """預設寫到專案檔旁的 out/，每次一個新檔，不覆蓋舊的。"""
+        text = self.dumps(values)
+        if path is None:
+            folder = self.path.parent / "out"
+            folder.mkdir(exist_ok=True)
+            name = f"params_{self.path.stem}_{datetime.now():%Y%m%d_%H%M%S}"
+            path = next(p for n in range(1000) if not (p := folder / f"{name}{f'_{n}' if n else ''}.json").exists())
+        elif path.suffix.lower() != ".json":
+            raise ConfigError(f"{path}：參數只能匯出成 .json")
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def read(self, text: str | bytes, origin: str = "參數檔") -> dict[str, float]:
+        """讀匯出的 JSON，或只有 {名稱: 數值} 的 JSON。沒寫到的用預設值。"""
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise ConfigError(f"{origin}：不是有效的 JSON：{e}") from None
+        if isinstance(data, dict) and "schema" in data:
+            if data["schema"] != SCHEMA:
+                raise ConfigError(f"{origin}：格式是 {data['schema']!r}，這裡只認得 {SCHEMA!r}")
+            data = data.get("inputs")
+        if not isinstance(data, dict):
+            raise ConfigError(f"{origin}：找不到輸入值")
+        out, bad = {}, []
+        for k, v in data.items():
+            i = self.inputs.get(k)
+            if i and isinstance(v, dict):
+                if v.get("unit", i.unit) != i.unit:
+                    bad.append(f"{k}：單位是 {v['unit']!r}，這一頁用 {i.unit!r}")
+                    continue
+                v = v.get("value")
+            if not i:
+                bad.append(f"{k}：這一頁沒有這個輸入")
+            elif not _num(v):
+                bad.append(f"{k}：不是數字（{v!r}）")
+            elif not i.lo - 1e-9 <= float(v) <= i.hi + 1e-9:
+                bad.append(f"{k}：{v:g} 超出範圍 {i.lo:g}～{i.hi:g}")
+            else:
+                out[k] = float(v)
+        if bad:
+            raise ConfigError(f"{origin} 有 {len(bad)} 個錯誤：\n  " + "\n  ".join(bad))
+        return {**self.defaults, **out}
+
+
+def _problems(m) -> list[str]:
+    out = []
+    I, O = getattr(m, "INPUTS", None), getattr(m, "OUTPUTS", None)
+    for name, d, cls in (("INPUTS", I, Input), ("OUTPUTS", O, Output)):
+        if not isinstance(d, dict) or not d:
+            out.append(f"{name}：要是 {{名稱: {cls.__name__}(…)}}，至少一項")
+            continue
+        for k, v in d.items():
+            if not isinstance(v, cls):
+                out.append(f"{name}.{k}：要用 {cls.__name__}(…)")
+            elif not str(k).isidentifier():
+                out.append(f"{name}.{k}：名稱要能當 Python 變數")
+    if not callable(getattr(m, "compute", None)):
+        out.append("compute：缺少這個函式")
+    if out:
+        return out
+    for k, i in I.items():
+        if not all(map(_num, (i.value, i.lo, i.hi))):
+            out.append(f"INPUTS.{k}：預設值和範圍要是有限的數字")
+        elif not i.lo < i.hi:
+            out.append(f"INPUTS.{k}：下限 {i.lo:g} 要小於上限 {i.hi:g}")
+        elif not i.lo <= i.value <= i.hi:
+            out.append(f"INPUTS.{k}：預設值 {i.value:g} 不在 {i.lo:g}～{i.hi:g}")
+        if i.step is not None and not (_num(i.step) and i.step > 0):
+            out.append(f"INPUTS.{k}：step 要大於 0")
+    for k, o in O.items():
+        if o.lo is not None and o.hi is not None and o.lo > o.hi:
+            out.append(f"OUTPUTS.{k}：lo 大於 hi")
+    for n, p in enumerate(getattr(m, "PLOTS", [])):
+        if not isinstance(p, Plot):
+            out.append(f"PLOTS[{n}]：要用 Plot(…)")
+            continue
+        if p.x not in I:
+            out.append(f"PLOTS[{n}]（{p.title}）：x＝{p.x!r} 不在 INPUTS")
+        out += [f"PLOTS[{n}]（{p.title}）：y＝{y!r} 不在 OUTPUTS" for y in p.y if y not in O]
+        if len({O[y].unit for y in p.y if y in O}) > 1:
+            out.append(f"PLOTS[{n}]（{p.title}）：同一張圖的單位要相同")
+        if not p.y:
+            out.append(f"PLOTS[{n}]（{p.title}）：y 至少一項")
+    parts = getattr(m, "PARTS", {})
+    if not isinstance(parts, dict):
+        return [*out, "PARTS：要是 {名稱: Cad(…)}"]
+    for k, c in parts.items():
+        if not isinstance(c, Cad):
+            out.append(f"PARTS.{k}：要用 Cad(…)")
+        elif (c.step is None) == (c.stl is None):
+            out.append(f"PARTS.{k}：step 和 stl 要剛好寫一個")
+        elif isinstance(c.labels, str) or not c.labels:
+            out.append(f"PARTS.{k}：labels 要是名稱的清單，例如 [\"Arm *\"]")
+        elif c.step and c.scale != 1:
+            out.append(f"PARTS.{k}：step 檔有單位，不能寫 scale")
+    return out
+
+
+def load_calc(path: str | Path) -> Calc:
+    path = Path(path).resolve()
+    if not path.is_file():
+        raise ConfigError(f"找不到 {path}")
+    if path.suffix != ".py":
+        raise ConfigError(f"{path.name}：計算頁要給 Python 檔")
+    spec = importlib.util.spec_from_file_location(f"_calc_{path.stem}", path)
+    m = importlib.util.module_from_spec(spec)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True       # 不在專案裡留 __pycache__
+    sys.path.insert(0, str(path.parent))
+    sys.modules[spec.name] = m
+    try:
+        spec.loader.exec_module(m)
+    except Exception as e:
+        rows = [f.lineno for f in traceback.extract_tb(e.__traceback__) if Path(f.filename) == path]
+        line = e.lineno if isinstance(e, SyntaxError) else rows[-1] if rows else "?"
+        raise ConfigError(f"{path.name} 第 {line} 行：{type(e).__name__}：{e}") from None
+    finally:
+        sys.path.remove(str(path.parent))
+        sys.dont_write_bytecode = keep
+    if bad := _problems(m):
+        raise ConfigError(f"{path.name} 有 {len(bad)} 個錯誤：\n  " + "\n  ".join(bad))
+    c = Calc(path, getattr(m, "TITLE", path.stem), m.INPUTS, m.OUTPUTS, m.compute, list(getattr(m, "PLOTS", [])),
+             getattr(m, "scene", None), tuple(getattr(m, "VIEW", (1.0, 1.0, 0.5))), dict(getattr(m, "PARTS", {})))
+    try:
+        c.shapes(c.defaults, c.run(c.defaults))
+    except CalcError as e:
+        raise ConfigError(f"{path.name}：用預設值就算不出來：{e}") from None
+    return c
+
+
+def table(c: Calc, values) -> str:
+    """命令列用的文字表。"""
+    r = c.run(values)
+    bad = c.problems(r)
+    rows = [f"{i.label}\t{values[k]:g} {i.unit}" for k, i in c.inputs.items()] + ["----"]
+    rows += [f"{o.label}\t{r[k]:.{o.digits}f} {o.unit}" + (f"\t⚠ {bad[k]}" if k in bad else "") for k, o in c.outputs.items()]
+    return "\n".join(rows)

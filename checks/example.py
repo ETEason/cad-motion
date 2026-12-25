@@ -1,0 +1,110 @@
+"""整套工具的驗收，用 skills/cad-motion/examples/crank_press（有解析解）。裝到新設備後跑這支，確認每個功能都正常。約 1 分鐘。
+
+uv run --extra cad python checks/example.py
+"""
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from math import acos, asin, cos, degrees, radians, sin, sqrt
+from pathlib import Path
+
+import numpy as np
+
+from browser import bound, opened
+
+ROOT = Path(__file__).resolve().parents[1]
+EX, OUT = ROOT / "skills/cad-motion/examples/crank_press", ROOT / "out/example"
+R, L = 25.0, 90.0
+x_of = lambda a: R * cos(radians(a)) + sqrt(L * L - (R * sin(radians(a))) ** 2)
+
+
+def run(*a):
+    r = subprocess.run([sys.executable, "-m", "cad_motion.cli", *map(str, a)], capture_output=True, text=True, cwd=ROOT)
+    return r.returncode, r.stdout + r.stderr
+
+
+def positions():
+    """求解器、計算頁的 CAD 擺放、解析解，三者要一樣。"""
+    from cad_motion.calc import load_calc
+    from cad_motion.config import load
+    from cad_motion.solver import Mechanism
+
+    m, c, far, swing, cad = Mechanism(load(EX / "mechanism.toml"), "正常"), load_calc(EX / "calc.py"), 0, 0, 0
+    rng = np.random.default_rng(0)
+    pts = {n: rng.uniform(-50, 120, (20, 3)) for n in ("crank", "rod", "slider")}
+    for a in range(0, 361, 5):
+        pose = m.goto(crank=a)
+        v = m.measures()
+        far = max(far, abs(v["x"] - x_of(a)))
+        swing = max(swing, abs(v["swing"] + degrees(asin(R * sin(radians(a)) / L))))
+        val = {**c.defaults, "angle": float(a)}
+        for s in c.shapes(val, c.run(val)):
+            if s.name in pts:
+                Q, t = s.place()
+                cad = max(cad, max(np.linalg.norm(Q @ p + t - pose.point(s.name, p)) for p in pts[s.name]))
+    return [("求解器和解析解", far < 1e-6 and swing < 1e-6, f"轉一圈，滑塊位置最多差 {far:.1e} mm、連桿擺角 {swing:.1e}°"),
+            ("計算頁的 CAD 位置和求解器", cad < 1e-6, f"最多差 {cad:.1e} mm")]
+
+
+def clearance():
+    out = OUT / "clearance.md"
+    code, text = run("clearance", EX / "mechanism.toml", "--out", out)
+    d = json.dumps(json.loads(out.with_suffix(".json").read_text(encoding="utf-8")), ensure_ascii=False)
+    rows = [r.split("|") for r in out.read_text(encoding="utf-8").splitlines() if r.startswith("| Slider × Stop")]
+    num = lambda s: float(s.split()[-1])
+    x = 113 + 1 / (7.5 * 24)                              # 滑塊前緣越過擋塊、重疊到 1 mm³ 時的位置
+    want = degrees(acos((x * x + R * R - L * L) / (2 * x * R)))
+    ends = sorted([num(rows[0][3]), 360 - num(rows[1][2])]) if len(rows) == 2 else [0, 0]
+    good = code == 2 and max(abs(e - want) for e in ends) < 0.1 and all(abs(num(r[4]) - 360) < 1 for r in rows) and "正常：沒有干涉" in out.read_text(encoding="utf-8") and "Stop" in d
+    return [("干涉檢查", good, f"「正常」沒有干涉；「有擋塊」離最遠端 {ends[0]:.2f}°、{ends[1]:.2f}° 內撞到（手算 {want:.2f}°），體積 360 mm³")]
+
+
+def animate():
+    out = OUT / "turn.step"
+    code, text = run("animate", EX / "mechanism.toml", "--setup", "正常", "--out", out)
+    return [("動畫輸出", code == 0 and out.stat().st_size > 1e5 and Path(f"{out}.json").exists(), str(out.relative_to(ROOT)) if code == 0 else text[-300:])]
+
+
+def physics():
+    from cad_motion.config import load
+    from cad_motion.geometry import load_pieces
+    from cad_motion.physics import Physics
+    from cad_motion.solver import Mechanism
+
+    cfg = load(EX / "mechanism.toml")
+    kg = {n: i.kg for n, i in Physics(Mechanism(cfg, "正常"), load_pieces(cfg)).inertia.items()}
+    want = 1.27e-6 * (40 * 7.5 * 25 + np.pi * 16 * 10)
+    return [("CAD 重量", abs(kg["slider"] - want) < 1e-3 * want, f"滑塊 {kg['slider'] * 1000:.2f} g（手算 {want * 1000:.2f}）")]
+
+
+def view():
+    with opened(EX / "mechanism.toml", 8097) as p:
+        one = p.shot(OUT / "view_0度.png")
+        p.drive("曲柄（度）", 120)
+        two, n = p.shot(OUT / "view_120度.png"), p.num("滑塊位置")
+        d = int((np.abs(one[100:, :850].astype(int) - two[100:, :850]).max(-1) > 30).sum())
+        return [("操作介面", bound(8097) == ["127.0.0.1:8097"] and abs(n - x_of(120)) < 0.01 and d > 2000, f"拉到 120°：滑塊位置 {n}（解析解 {x_of(120):.3f}），畫面有 {d} 像素改變")]
+
+
+def calc():
+    with opened(EX / "calc.py", 8098, "calc", "滑塊位置") as p:
+        p.drive("曲柄角度（度）", 120)
+        p.shot(OUT / "calc_正式模型.png")
+        n = p.num("滑塊位置")
+        p.drive("連桿長（mm）", 120)
+        t = p.text()
+        p.shot(OUT / "calc_改尺寸.png")
+        return [("計算頁", bound(8098) == ["127.0.0.1:8098"] and abs(n - x_of(120)) <= 0.051 and "連桿長改成 120（模型是 90）：連桿" in t, f"120° 時滑塊位置 {n}；改連桿長後，連桿改畫簡化外形並說明")]
+
+
+if __name__ == "__main__":
+    OUT.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(3) as ex:                    # 先跑計算，再開瀏覽器，各自不搶顯示晶片
+        rows = [r for f in [ex.submit(g) for g in (clearance, animate, positions)] for r in f.result()] + physics()
+        rows += [r for f in [ex.submit(g) for g in (view, calc)] for r in f.result()]
+    for n, good, d in rows:
+        print(f"[{'通過' if good else '不通過'}] {n}：{d}")
+    ok = all(r[1] for r in rows)
+    print("範例驗收：" + ("全部通過" if ok else "有不通過的項目"))
+    sys.exit(not ok)

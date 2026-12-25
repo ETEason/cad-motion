@@ -1,0 +1,39 @@
+[project]
+name = "cad-motion"
+version = "0.1.0"
+description = "機構模擬與計算工具：封閉連桿求解、全程干涉檢查、物理模擬、滑桿計算頁"
+readme = "README.md"
+requires-python = "==3.13.*"
+dependencies = [
+  "mujoco==4.2.0",
+  "mjviser==0.0.17",
+  "viser==1.1.1",
+  "numpy==2.5.5",
+  "scipy==1.18.1",
+  "pydantic==2.14.4",
+  "trimesh==5.2.6",        # 讀 STL（MIT）；viser 本來就會裝
+]
+
+[project.optional-dependencies]
+cad = [
+  "cadgen==0.7.26",        # 讀 STEP、CAD 實體的體積和距離、動畫（MIT）
+  "warp-lang==1.20.1",     # 全程掃描；有 NVIDIA GPU 就用 GPU，沒有就用 CPU（Apache-2.0）
+  "manifold3d==4.0.0",     # 網格布林，用來核對 CAD 布林的體積（Apache-2.0）
+]
+
+[project.scripts]
+cad-motion = "cad_motion.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+[tool.uv]
+managed = true
+python-preference = "only-managed"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

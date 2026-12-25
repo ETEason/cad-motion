@@ -1,0 +1,95 @@
+# 曲柄滑塊：最小的完整範例，寫新設定檔時從這份改。全部欄位見 skills/cad-motion/references/config.md。
+# 單位 mm、度、kg；摩擦 N·mm（滑軌是 N）。位置一律寫「參考姿勢」（所有關節值＝0，也就是 CAD 檔裡的樣子）的世界座標。
+# 開啟：uv run --extra cad cad-motion view skills/cad-motion/examples/crank_press/mechanism.toml
+
+schema = 1
+name = "crank_press"
+
+# ---- 零件 ----  一起移動的 CAD 實體算一個零件；至少一個 fixed
+[parts.base]
+fixed = true
+color = "#B8BCC2"
+source = { step = "crank_press.step", labels = ["Base"] }
+[parts.stop]                                  # 故意擋路的擋塊，示範干涉檢查；組態「正常」不放
+fixed = true
+color = "#D64550"
+source = { step = "crank_press.step", labels = ["Stop"] }
+[parts.crank]
+color = "#F28C28"
+source = { step = "crank_press.step", labels = ["Crank"] }
+[parts.rod]
+color = "#3B7DD8"
+source = { step = "crank_press.step", labels = ["Rod"] }
+[parts.slider]
+color = "#2FA36B"
+source = { step = "crank_press.step", labels = ["Slider"] }
+
+# ---- 材料 ----  重量、重心、慣量由 CAD 實體算
+[[materials]]
+labels = ["*"]
+g_cm3 = 1.27
+basis = "assumed"
+note = "PETG 實心"
+
+# ---- 關節 ----  要排成一棵樹：每個活動零件剛好當一次 child
+[joints.crank]
+type = "revolute"
+parent = "base"
+child = "crank"
+at = [0, 0, 0]
+axis = [0, -1, 0]                             # 右手定則：正值讓曲柄銷往上走
+range = [0, 360]                              # 有驅動的關節必須寫範圍
+friction = { value = 5, basis = "assumed" }
+[joints.rod]
+type = "revolute"
+parent = "crank"
+child = "rod"
+at = [25, 0, 0]
+axis = [0, -1, 0]
+friction = { value = 1, basis = "assumed" }
+[joints.slide]
+type = "slider"
+parent = "base"
+child = "slider"
+at = [115, 0, 0]
+axis = [1, 0, 0]
+friction = { value = 0.2, basis = "assumed" } # N
+
+# ---- 封閉迴路 ----  樹接不完的那個接點：連桿另一端 ↔ 滑塊
+[[loops]]
+name = "wrist"
+type = "revolute"
+a = "rod"
+b = "slider"
+at = [115, 0, 0]
+axis = [0, 1, 0]
+
+# ---- 驅動、組態、姿勢 ----
+[drives.crank]                                # 畫面上的滑桿
+joint = "crank"
+label = "曲柄"
+[setups."正常"]
+omit = ["stop"]
+[setups."有擋塊"]
+[poses]
+"最遠" = { crank = 0 }
+"最近" = { crank = 180 }
+[motions.turn]                                # clearance、animate 用
+label = "轉一圈"
+steps = [{ crank = 0 }, { crank = 360 }]
+
+[view]
+from = [0.4, -1, 0.5]
+
+# ---- 量測值 ----
+[measures.x]
+label = "滑塊位置"
+type = "point"
+part = "slider"
+at = [115, 0, 0]
+component = "x"
+[measures.swing]
+label = "連桿擺角"
+type = "angle"
+part = "rod"
+axis = [0, -1, 0]

@@ -1,0 +1,468 @@
+"""瀏覽器介面：姿勢模式（精確求解器）和物理模式（MuJoCo，可拖拉）。
+
+外形是真實 CAD 模型（每個零件一個座標框，跟著姿勢移動）；沒有 CAD 的零件畫設定檔的簡化外形。
+
+不用 mjviser 內建的 Viewer：它會替每個關節各放一支滑桿，會把封閉迴路拉開。
+這裡只用它公開的 ViserMujocoScene，滑桿只有設定檔 [drives] 列出的驅動。
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import queue
+import socket
+import time
+
+import mujoco
+import numpy as np
+import viser
+from mjviser import ViserMujocoScene
+from mjviser.interaction import _RESUME_SECONDS, Perturbation
+
+from .config import Config, ConfigError
+from .geometry import color, load_pieces
+from .interference import Route
+from .physics import COLLIDE, STAND_IN, TIMESTEP, VISUAL, Physics
+from .solver import MAX_STEP, Mechanism, SolveError
+from .units import M
+
+HOST = "127.0.0.1"
+FRAME = 1 / 60
+RESERVED = {3245, 3250, 3260}             # CAD Viewer、room-airflow
+MOVE_BUDGET = 0.015                       # 每個畫面最多花幾秒求解，介面才不會卡住
+STEP_SECONDS = 3.0                        # 播放動作：每一步幾秒
+BACKGROUNDS = {"白": "#FFFFFF", "淺灰": "#DDE3EA", "米色": "#F1EADC", "藍灰": "#5D6E82", "深灰": "#2B2F36", "黑": "#0B0D10"}
+
+
+def _rgb(h):
+    return tuple(int(h[k:k + 2], 16) for k in (1, 3, 5))
+
+
+class Drag(Perturbation):
+    """mjviser 的拖拉，改成也認得 CAD 外形；每次都抓滑鼠底下的零件。"""
+
+    def __init__(self, server, model):
+        super().__init__(server, model)
+        self.cad: dict[int, np.ndarray] = {}          # body 編號 → 三角形 (N, 3, 3)，body 座標，m
+        self.show_cad = True
+
+    def _start(self, data, kind, view, grab, now):
+        t, k = self._last_end
+        if not (k == kind and now - t < _RESUME_SECONDS):       # 中途按放 Shift 時 viser 會分成兩段，要接著拖
+            self.pert.select = 0
+        super()._start(data, kind, view, grab, now)
+        if self.pert.select > 0:
+            self.pert.localmass = max(self.pert.localmass, self._felt_mass(data))
+
+    def _felt_mass(self, data) -> float:
+        """抓的那一點拖起來有多重（kg）。
+
+        MuJoCo 的拖拉力道和質量成正比，但它不算封閉迴路，拉一支輕連桿會帶不動整個機構。
+        這裡只留迴路和連動，施 1 N 看加速度，方向取平均；鎖死的方向用總重的 10 倍封頂。
+        """
+        m = copy.copy(self._model)
+        off = mujoco.mjtDisableBit
+        m.opt.disableflags |= off.mjDSBL_CONTACT | off.mjDSBL_LIMIT | off.mjDSBL_FRICTIONLOSS | off.mjDSBL_GRAVITY
+        d, b = mujoco.MjData(m), self.pert.select
+        d.qpos[:], d.eq_active[:] = data.qpos, data.eq_active
+        mujoco.mj_forward(m, d)
+        p = d.xpos[b] + d.xmat[b].reshape(3, 3) @ self.pert.localpos
+        J = np.zeros((3, m.nv))
+        mujoco.mj_jac(m, d, J, None, p, b)
+        rest, gain = d.qacc.copy(), 0.0
+        for k in range(3):
+            d.qfrc_applied[:] = J[k]
+            mujoco.mj_forward(m, d)
+            gain += J[k] @ (d.qacc - rest)
+        total = float(m.body_mass.sum())
+        return min(3 / max(gain, 1e-9), 10 * total)
+
+    def _pick(self, data, origin, direction):
+        body, point = super()._pick(data, origin, direction)
+        o = np.asarray(origin, float) - self.offset
+        d = np.asarray(direction, float) / np.linalg.norm(direction)
+        best = (point - o) @ d if body else np.inf
+        for b, T in self.cad.items() if self.show_cad else ():
+            R = data.xmat[b].reshape(3, 3)
+            t = _ray(T, (o - data.xpos[b]) @ R, d @ R)
+            if t < best:
+                best, body = t, b
+        return (body, o + best * d) if np.isfinite(best) else (0, o)
+
+
+def _ray(T, o, d) -> float:
+    """射線到一堆三角形的最近距離；沒打到是 inf。"""
+    a, e1, e2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    p = np.cross(d, e2)
+    det = (e1 * p).sum(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = o - a
+        u = (s * p).sum(1) / det
+        q = np.cross(s, e1)
+        v, t = (q @ d) / det, (e2 * q).sum(1) / det
+        ok = (np.abs(det) > 1e-18) & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
+    return float(t[ok].min()) if ok.any() else np.inf
+
+
+def start_server(port: int, label: str) -> viser.ViserServer:
+    """只綁 127.0.0.1。viser 遇到埠被占用會自動換號，所以先檢查，不讓它換。"""
+    if port in RESERVED:
+        raise SystemExit(f"port {port} 保留給其他服務，請換一個")
+    os.environ.pop("_VISER_PORT_OVERRIDE", None)
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((HOST, port))
+        except OSError:
+            raise SystemExit(f"port {port} 已被占用，用 --port 換一個") from None
+    server = viser.ViserServer(host=HOST, port=port, label=label, verbose=False)
+    if server.get_port() != port or server.get_host() != HOST:
+        server.stop()
+        raise SystemExit("服務沒有綁在指定的位址，已停止")
+    return server
+
+
+class App:
+    def __init__(self, cfg: Config, server: viser.ViserServer, setup: str | None = None):
+        self.cfg, self.server = cfg, server
+        self.events: queue.Queue = queue.Queue()      # 介面執行緒只排事件，模型只在主迴圈動
+        self.physics_on = False
+        self.budget = 0.0
+        self._syncing = False
+        self.play = None                              # 播放中的動作：(Route, 走到哪)
+        self.target: dict[str, float] = {}            # 姿勢模式正要走到的驅動值
+        self.note = ""
+        try:
+            self.pieces = load_pieces(cfg)
+        except ConfigError as e:                      # 沒有 CAD 檔也能看，只要設定檔有寫重量
+            self.pieces, self.note = [], f"沒有載入 CAD，用簡化外形：{e}"
+            print(self.note, flush=True)
+        self._build_gui(setup)
+        self.load(self.setup_dd.value if self.setup_dd else None)
+
+    # ---- 介面 ----
+    def _build_gui(self, setup):
+        g = self.server.gui
+        self.setup_dd = None
+        if self.cfg.setups:
+            names = list(self.cfg.setups)
+            self.setup_dd = g.add_dropdown("組態", names, initial_value=setup or names[0])
+            self.setup_dd.on_update(lambda _: self.events.put(("setup", self.setup_dd.value)))
+        self.sliders = {}
+        for k, d in self.cfg.drives.items():
+            slider = d.joint in self.cfg.joints and self.cfg.joints[d.joint].type == "slider"
+            s = g.add_slider(f"{d.label or k}（{'mm' if slider else '度'}）", 0.0, 1.0, 0.1, 0.0)
+            s.on_update(lambda _, k=k: None if self._syncing else self.events.put(("drive", k)))
+            self.sliders[k] = s
+        if self.cfg.poses:
+            b = g.add_button_group("姿勢", list(self.cfg.poses))
+            b.on_click(lambda e: self.events.put(("pose", e.target.value)))
+        if self.cfg.motions:
+            names = {(m.label or k): k for k, m in self.cfg.motions.items()}
+            b = g.add_button_group("播放動作", [*names, "停止"])
+            b.on_click(lambda e: self.events.put(("play", names.get(e.target.value))))
+        self.mode = g.add_checkbox("物理模式（重力＋拖拉）", False)
+        self.mode.on_update(lambda _: self.events.put(("mode", self.mode.value)))
+        self.reset_btn = g.add_button("回到開始物理前的姿勢", disabled=True)
+        self.reset_btn.on_click(lambda _: self.events.put(("reset", None)))
+        with g.add_folder("畫面"):
+            b = g.add_button_group("背景", list(BACKGROUNDS))
+            b.on_click(lambda e: self.events.put(("background", BACKGROUNDS[e.target.value])))
+            self.bg = g.add_rgb("自訂背景色", _rgb(self.cfg.view.background))
+            self.bg.on_update(lambda _: None if self._syncing else self.events.put(("background", None)))
+            self.show_cad = g.add_checkbox("CAD 外形", bool(self.pieces), disabled=not self.pieces)
+            self.show_cad.on_update(lambda _: self.events.put(("shapes", None)))
+            self.show_col = g.add_checkbox("顯示碰撞形狀", False)
+            self.show_col.on_update(lambda _: self.events.put(("shapes", None)))
+        self.table = g.add_markdown("")
+        with g.add_folder("說明", expand_by_default=False):
+            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。\n\n"
+                           "**物理模式**：從目前姿勢放開。按住 Ctrl＋滑鼠右鍵拖零件；加 Shift 改在水平面移動。"
+                           "位置以姿勢模式為準，物理模式的迴路會有小殘差。")
+        with g.add_folder("假設值", expand_by_default=False):
+            g.add_markdown("\n".join(f"- {a}" for a in self.cfg.assumptions()) or "沒有")
+
+    # ---- 模型 ----
+    def load(self, setup):
+        self.mech = Mechanism(self.cfg, setup)
+        self.exact = Mechanism(self.cfg, setup)        # 物理模式比對用
+        self.phys = Physics(self.mech, self.pieces)
+        self.play, self.target = None, {}
+        self.set_mode(False)
+        self.server.scene.reset()
+        self.scene = ViserMujocoScene(self.server, self.phys.model, num_envs=1)
+        self.pert = self.scene.perturbation = Drag(self.server, self.phys.model)
+        self.scene._register_perturbation_handlers()
+        self._add_cad()
+        self._shapes()
+        self._background()
+        for k, s in self.sliders.items():
+            lo, hi = self.mech.drive_range(k)
+            s.visible = hi > lo                        # 這個組態固定不動的驅動不顯示
+            if hi > lo:
+                self._sync(s, lo, hi, self.mech.drive_values()[k])
+        self._camera()
+        self.status, self.dirty = "", True
+
+    def _camera(self):
+        cam = self.server.initial_camera
+        cam.fov = np.radians(38)
+        moving = [q for q in self.pieces if q.part in self.mech.parts and not self.cfg.parts[q.part].fixed]
+        if self.cfg.view.from_ and moving:
+            lo, hi = np.min([q.v.min(0) for q in moving], 0) * M, np.max([q.v.max(0) for q in moving], 0) * M
+            d = np.array(self.cfg.view.from_, float)
+            d, size = d / np.linalg.norm(d), np.linalg.norm(hi - lo)
+            right = np.cross([0, 0, 1.0], d)
+            mid = (lo + hi) / 2 + 0.2 * size * right / max(np.linalg.norm(right), 1e-6)     # 模型偏左，不被右邊的面板蓋住
+            cam.look_at, cam.position = tuple(mid), tuple(mid + 1.8 * size * d)
+            return
+        # 視角：沿第一個轉軸看過去，稍微偏一點
+        axis = next((self.mech._ax[n] for n in self.mech.moving if self.cfg.joints[n].type == "revolute"), np.array([1.0, 0, 0]))
+        axis = axis * (1 if axis.sum() >= 0 else -1)
+        pts = np.array([*self.mech._at.values(), *(l.at for l in self.cfg.loops)]) * M
+        mid, size = (pts.min(0) + pts.max(0)) / 2, max(self.mech.length * M, 0.05)
+        cam.look_at = tuple(mid)
+        cam.position = tuple(mid + size * (3.2 * axis + np.array([0.3, 0.6, 0.5])))
+
+    def _add_cad(self):
+        """每個零件一個座標框，裡面依顏色各一個網格。稜線不共用頂點，所以邊看起來是銳利的。"""
+        self.cad, self.lit = {}, 0
+        for part in self.mech.parts:
+            P = [q for q in self.pieces if q.part == part]
+            if not P:
+                continue
+            b = self.phys.model.body(part).id
+            frame = self.server.scene.add_frame(f"/cad/{part}", show_axes=False)
+            groups, tris = {}, []
+            for q in P:
+                groups.setdefault(color(self.cfg, part, q.label), []).append(q)
+            handles = []
+            for i, (c, Q) in enumerate(groups.items()):
+                v = np.concatenate([(q.v - self.phys._origin[part]) * M for q in Q])
+                f = np.concatenate([q.f + n for q, n in zip(Q, np.cumsum([0, *(len(q.v) for q in Q)]))])
+                tris.append(v[f])
+                h = self.server.scene.add_mesh_simple(f"/cad/{part}/{i}", v.astype(np.float32), f.astype(np.uint32), color=_rgb(c))
+                if not self.cfg.parts[part].fixed:
+                    self.pert.attach(h)
+                handles.append((h, _rgb(c)))
+            self.cad[b] = (frame, handles)
+            self.pert.cad[b] = np.concatenate(tris)
+
+    def _shapes(self):
+        """CAD、簡化桿件、碰撞形狀要顯示哪些。看碰撞形狀時 CAD 變半透明。"""
+        cad, col = self.show_cad.value, self.show_col.value
+        self.pert.show_cad = cad
+        for frame, handles in self.cad.values():
+            frame.visible = cad
+            for h, _ in handles:
+                h.opacity = 0.35 if col else None
+        for group, on in ((STAND_IN, not cad), (VISUAL, True), (COLLIDE, col)):
+            self.scene.geom_groups_visible[int(group)] = on
+        self.scene._sync_visibilities()
+
+    def _background(self, c=None):
+        if c:
+            self._syncing = True
+            self.bg.value = _rgb(c)
+            self._syncing = False
+        rgb = np.array(self.bg.value, np.uint8)
+        self.server.scene.set_background_image(np.broadcast_to(rgb, (4, 4, 3)).copy(), format="png")
+        self.server.gui.configure_theme(control_width="large", dark_mode=bool(rgb @ [0.299, 0.587, 0.114] < 110))
+
+    def _sync(self, s, lo, hi, value):
+        lo, hi = np.ceil(lo * 100 - 1e-6) / 100, np.floor(hi * 100 + 1e-6) / 100       # 往內取兩位小數
+        self._syncing = True
+        s.min, s.max = min(lo, s.min), max(hi, s.max)
+        s.value = round(float(np.clip(value, lo, hi)), 2)
+        s.min, s.max = lo, hi
+        self._syncing = False
+
+    def set_mode(self, on: bool):
+        self.physics_on = on
+        self.budget = 0.0
+        if self.mode.value != on:
+            self.mode.value = on
+        self.reset_btn.disabled = not on
+        for s in self.sliders.values():
+            s.disabled = on
+        if on:
+            self.phys.reset(self.mech.pose)
+
+    def handle(self, kind, arg):
+        if kind == "shapes":
+            self._shapes()
+            self.dirty = True
+            return
+        if kind == "background":
+            return self._background(arg)
+        if kind == "setup" and arg == self.mech.setup_name:
+            return                                     # 程式自己改了下拉選單，不是使用者選的
+        if kind == "drive" and abs(self.sliders[arg].value - {**self.mech.drive_values(), **self.target}[arg]) < 0.006:
+            return                                     # 同上，滑桿跟著播放或姿勢移動
+        self.status, self.play = "", None
+        if kind == "setup" and arg != self.mech.setup_name:
+            self.load(arg)
+        elif kind == "mode" and arg != self.physics_on:
+            self.target = {}
+            self._sync_all()
+            self.set_mode(arg)
+            if not arg:                                # 關掉物理：回到精確姿勢
+                self.phys.reset(self.mech.pose)
+        elif kind == "reset":
+            self.phys.reset(self.mech.pose)
+            self.pert.clear()
+        elif kind == "play" and arg:
+            self._start_motion(arg)
+        elif kind == "pose":
+            fits = lambda s: all(lo - 1e-6 <= v <= hi + 1e-6 for k, v in self.cfg.poses[arg].items() if not isinstance(v, str)
+                                 for lo, hi in [self.cfg.setups[s].drive_range.get(k) or self.cfg.joints[self.cfg.drives[k].joint].range])
+            now = self.mech.setup_name
+            if now and not fits(now) and (other := next(filter(fits, self.cfg.setups), None)):
+                self._switch(other)
+                self.status = f"「{now}」做不到「{arg}」，已換到「{other}」"
+            self.set_mode(False)
+            self.target = self.mech.named(arg)
+            self._sync_all(self.target)
+        elif kind == "drive" and not self.physics_on:
+            self.target[arg] = self.sliders[arg].value
+        self.dirty = True
+
+    def _switch(self, setup):
+        self.setup_dd.value = setup
+        self.load(setup)
+
+    def _start_motion(self, name):
+        m = self.cfg.motions[name]
+        if m.setups and self.mech.setup_name not in m.setups:   # 這個動作要在別的組態做，先換過去
+            self._switch(m.setups[0])
+        self.set_mode(False)
+        self.target = {}
+        route = Route(self.cfg, self.mech.setup_name or None, m.steps)
+        self.mech.pose = self.mech.home
+        self._go(route.points[0])
+        self.play = (route, 0.0)
+
+    def _advance(self, dt):
+        route, s = self.play
+        end = len(route.points) - 1
+        to = min(s + min(dt, 0.1) / STEP_SECONDS, end)
+        if int(to) > int(s):                           # 經過轉折點時要真的走到，不抄近路
+            self._go(route.points[int(to)])
+        self._go(route.drives(to))
+        self.play = (route, to) if to < end and not self.status else None
+        self._sync_all()
+        self.dirty = True
+
+    def _approach(self):
+        """往 target 直線走一小段，時間用完就先畫出來，下一輪再繼續。"""
+        end = time.perf_counter() + MOVE_BUDGET
+        while self.target and time.perf_counter() < end:
+            now = self.mech.drive_values()
+            n = max(abs(v - now[k]) / MAX_STEP[self.cfg.joints[self.mech.drives[k]].type] for k, v in self.target.items())
+            self._go({k: now[k] + (v - now[k]) / max(1.0, n) for k, v in self.target.items()})
+            if n <= 1 or self.status.startswith("⚠"):
+                self.target = {}
+                self._sync_all()
+        self.dirty = True
+
+    def _sync_all(self, values=None):
+        values = {**self.mech.drive_values(), **(values or {})}
+        for k, s in self.sliders.items():
+            if s.visible:
+                self._sync(s, *self.mech.drive_range(k), values[k])
+
+    def _go(self, drives):
+        try:
+            self.mech.goto(**drives)
+        except SolveError as e:
+            self.status = f"⚠ {e}"
+        self.phys.reset(self.mech.pose)
+
+    # ---- 主迴圈 ----
+    def tick(self, dt: float):
+        latest = {}
+        while not self.events.empty():                 # 同一支滑桿只處理最後一個值
+            k, a = self.events.get_nowait()
+            latest.pop((k, a) if k == "drive" else k, None)
+            latest[(k, a) if k == "drive" else k] = (k, a)
+        for k, a in latest.values():
+            self.handle(k, a)
+        if self.play:
+            self._advance(dt)
+        if self.target:
+            self._approach()
+        if self.physics_on:
+            self.budget = min(self.budget + dt, 0.05)
+            while self.budget >= TIMESTEP:
+                self.pert.step(self.phys.data, paused=False)
+                self.phys.step()
+                self.budget -= TIMESTEP
+            self.dirty = True
+        else:
+            self.pert.clear()                          # 姿勢模式不接受拖拉
+
+    def render(self):
+        if self.dirty or self.scene.needs_update:
+            data, sel = self.phys.data, self.pert.pert.select
+            with self.server.atomic():
+                self.scene.update_from_mjdata(data)
+                for b, (frame, handles) in self.cad.items():
+                    frame.position, frame.wxyz = data.xpos[b], data.xquat[b]
+                    if (b == sel) != (b == self.lit):              # 選到的零件變亮
+                        for h, c in handles:
+                            h.color = tuple(int(x + 0.45 * (255 - x)) for x in c) if b == sel else c
+            self.lit = sel
+            self.dirty = False
+
+    def report(self):
+        unit = {"angle": "°", "point": " mm"}
+        J = self.cfg.joints
+        u = lambda m: unit.get(m.type) or ("°" if J[m.joint].type == "revolute" else " mm")
+        if self.physics_on:
+            q, mine = self.phys.joints(), self.phys.measures()
+            rows = [f"| {self.cfg.drives[k].label or k} | {q[j]:.2f} | |" for k, j in self.mech.drives.items()]
+            try:
+                diff = self.phys.versus_exact(self.exact)
+            except SolveError:
+                diff = {}
+            rows += [f"| {m.label or n} | {mine[n]:.2f}{u(m)} | {diff[n]:+.3f} |" if n in diff else f"| {m.label or n} | {mine[n]:.2f}{u(m)} | — |"
+                     for n, m in self.cfg.measures.items() if n in mine]
+            head = "| 物理模式 | 目前 | 和精確解差 |\n|---|---|---|\n"
+            tail = f"\n\n迴路殘差 {self.phys.closure():.3f} mm"
+        else:
+            v = self.mech.measures()
+            rows = [f"| {m.label or n} | {v[n]:.2f}{u(m)} |" for n, m in self.cfg.measures.items() if n in v]
+            head = "| 精確解 | 數值 |\n|---|---|\n"
+            tail = f"\n\n封閉誤差 {self.mech.pose.closure:.1e} mm"
+            if self.mech.pose.out_of_range:
+                tail += "\n\n⚠ 超出範圍：" + "；".join(self.mech.pose.out_of_range)
+        text = head + "\n".join(rows) + tail + "".join(f"\n\n{x}" for x in (self.status, self.note) if x)
+        if text != self.table.content:
+            self.table.content = text
+
+    def run(self):
+        last = shown = drawn = time.perf_counter()
+        while True:
+            now = time.perf_counter()
+            self.tick(now - last)
+            last = now
+            if now - drawn >= FRAME:
+                self.render()
+                drawn = now
+            if now - shown >= 0.15:
+                self.report()
+                shown = now
+            time.sleep(0.002)
+
+
+def view(cfg: Config, port: int, setup: str | None = None):
+    server = start_server(port, cfg.name)
+    try:
+        app = App(cfg, server, setup)
+        print(f"http://{HOST}:{port}  （Ctrl+C 結束）", flush=True)
+        app.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()

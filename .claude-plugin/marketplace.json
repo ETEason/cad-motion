@@ -1,0 +1,6 @@
+{
+  "name": "cad-motion",
+  "owner": { "name": "ETEason" },
+  "description": "機構模擬與計算工具",
+  "plugins": [{ "name": "cad-motion", "source": "./", "description": "封閉連桿求解、全程干涉檢查、物理模擬、滑桿計算頁" }]
+}

@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+out/
+tmp/
+# 專案快照，只留本機
+reference/*/

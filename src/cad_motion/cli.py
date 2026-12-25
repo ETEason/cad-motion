@@ -1,0 +1,132 @@
+"""指令：cad-motion check｜solve｜view｜clearance｜animate 設定檔；cad-motion calc 計算檔.py"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .calc import CalcError
+from .config import ConfigError, load
+from .solver import Mechanism, SolveError
+
+
+def outdir(cfg) -> Path:
+    d = cfg._dir / "out"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def clearance(cfg, a) -> int:
+    from .interference import report, run, summary
+    motion = a.motion or next(iter(cfg.motions), "")
+    res = run(cfg, motion, [a.setup] if a.setup else None, a.device, lambda s: print(s, file=sys.stderr, flush=True))
+    out = Path(a.out) if a.out else outdir(cfg) / f"clearance_{motion}.md"
+    out.write_text(report(res, cfg), encoding="utf-8")
+    out.with_suffix(".json").write_text(json.dumps(summary(res), ensure_ascii=False, indent=1), encoding="utf-8")
+    print(report(res, cfg))
+    print("報告：", out)
+    return 2 if any(r.hits for r in res) else 0
+
+
+def check_parts(cfg):
+    """CAD 來源對不對得上、每個活動零件多重、碰撞凸塊做不做得成。錯誤會指出零件和欄位。"""
+    from .geometry import load_pieces
+    from .physics import Physics
+
+    pieces, kg = load_pieces(cfg), {}
+    for s in cfg.setups or [None]:
+        kg |= {n: (i.kg, i.com) for n, i in Physics(Mechanism(cfg, s), pieces).inertia.items()}
+    print("重量和重心（mm）：\n  " + "\n  ".join(f"{n}：{m:.4f} kg，重心 {c[0]:.1f}, {c[1]:.1f}, {c[2]:.1f}" for n, (m, c) in kg.items()))
+    if any(s.step for p in cfg.parts.values() for s in p.source):
+        from .solids import unused_labels
+        if left := unused_labels(cfg):
+            print(f"STEP 裡有 {len(left)} 個零件沒用到（是故意的就不用管）：" + "、".join(left[:10]) + ("…" if len(left) > 10 else ""))
+
+
+def calc(a) -> int:
+    from .calc import load_calc, table
+    c = load_calc(a.config)
+    v = c.read(Path(a.params).read_text(encoding="utf-8"), a.params) if a.params else c.defaults
+    if a.set:
+        pairs = dict(x.split("=", 1) if "=" in x else (x, None) for x in a.set)
+        try:
+            pairs = {k: float(x) for k, x in pairs.items()}
+        except (TypeError, ValueError):
+            raise ConfigError("--set 要寫成 名稱=數字，例如 --set angle=37") from None
+        v = c.read(json.dumps({**v, **pairs}), "--set")
+    if a.export:
+        print("已匯出", c.save(v, Path(a.export)))
+    if a.print:
+        print(table(c, v))
+        return 2 if c.problems(c.run(v)) else 0
+    if not a.export:
+        from .calc_page import open_page
+        open_page(c, a.port, v)
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cad-motion", description="機構模擬與計算工具")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, text in (("check", "檢查設定檔和 CAD 來源，列出重量和假設值"), ("solve", "印出一串姿勢的量測值"), ("view", "在瀏覽器開啟"),
+                       ("clearance", "全程干涉檢查（要有 [motions] 和 source）"), ("animate", "把動作輸出成可在 CAD Viewer 播放的 STEP")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("config")
+        if name != "check":
+            p.add_argument("--setup", help="組態名稱；預設第一個")
+        if name == "solve":
+            p.add_argument("--drive", help="驅動名稱；預設第一個")
+            p.add_argument("--steps", type=int, default=10)
+        if name == "view":
+            p.add_argument("--port", type=int, default=8090)
+        if name in ("clearance", "animate"):
+            p.add_argument("--motion", help="動作名稱；預設第一個")
+            p.add_argument("--out", help="輸出位置；預設在設定檔旁的 out/")
+        if name == "clearance":
+            p.add_argument("--device", default="auto", help="auto（有 NVIDIA GPU 就用）、cpu、cuda:0")
+    p = sub.add_parser("calc", help="滑桿計算頁：一個 Python 檔定義輸入、公式、圖表")
+    p.add_argument("config", metavar="計算檔.py")
+    p.add_argument("--port", type=int, default=8091)
+    p.add_argument("--params", help="先載入匯出的參數 JSON")
+    p.add_argument("--set", nargs="+", metavar="名稱=數字", help="改幾個輸入值")
+    p.add_argument("--print", action="store_true", help="只印出數值，不開網頁；有項目超出範圍時結束碼是 2")
+    p.add_argument("--export", metavar="檔案.json", help="把參數匯出成 JSON，不開網頁")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "calc":
+            return calc(a)
+        cfg = load(a.config)
+        if a.cmd == "check":
+            for s in cfg.setups or [None]:
+                m = Mechanism(cfg, s)
+                r = "、".join(f"{k} {lo:g}～{hi:g}" for k in m.drives for lo, hi in [m.drive_range(k)])
+                print(f"組態 {s or '（預設）'}：可以求解；驅動 {r}；死點餘裕 {m.pose.margin:.2g}")
+            check_parts(cfg)
+            print("假設值：\n  " + ("\n  ".join(cfg.assumptions()) or "沒有"))
+        elif a.cmd == "solve":
+            m = Mechanism(cfg, a.setup)
+            k = a.drive or next(iter(m.drives))
+            lo, hi = m.drive_range(k)
+            print("\t".join([k, *(x.label or n for n, x in cfg.measures.items()), "封閉誤差mm", "死點餘裕"]))
+            for i in range(a.steps + 1):
+                p = m.goto(**{k: lo + (hi - lo) * i / a.steps})
+                print("\t".join([f"{m.drive_values()[k]:.2f}", *(f"{v:.3f}" for v in m.measures().values()), f"{p.closure:.1e}", f"{p.margin:.3f}"]))
+        elif a.cmd == "clearance":
+            return clearance(cfg, a)
+        elif a.cmd == "animate":
+            from .animate import export
+            motion = a.motion or next(iter(cfg.motions), "")
+            print("已輸出", export(cfg, motion, a.setup, Path(a.out) if a.out else outdir(cfg) / f"{motion}.step"))
+        else:
+            from .viewer import view
+            view(cfg, a.port, a.setup)
+    except (ConfigError, SolveError, CalcError, FileNotFoundError, ImportError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

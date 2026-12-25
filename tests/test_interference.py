@@ -1,0 +1,92 @@
+"""全程干涉：故意干涉、體積和位置都能手算的案例。"""
+import numpy as np
+import pytest
+
+pytest.importorskip("warp")
+bd = pytest.importorskip("cadgen").build123d
+from cad_motion.config import ConfigError, load  # noqa: E402
+from cad_motion.interference import run  # noqa: E402
+
+TOML = """
+schema = 1
+name = "t"
+[parts.wall]
+fixed = true
+source = {{ step = "t.step", labels = ["wall*"] }}
+[parts.block]
+source = {{ step = "t.step", labels = ["block"] }}
+[joints.j]
+type = "{kind}"
+parent = "wall"
+child = "block"
+at = [0, 0, 0]
+axis = {axis}
+range = {range}
+[drives.d]
+joint = "j"
+[motions.go]
+steps = [{{ d = "min" }}, {{ d = "max" }}]
+"""
+
+
+def case(tmp_path, solids, kind="slider", axis="[1, 0, 0]", range="[0, 40]", extra=""):
+    for l, s in solids.items():
+        s.label = l
+    bd.export_step(bd.Compound(children=[*solids.values()], label="t"), str(tmp_path / "t.step"))
+    (tmp_path / "m.toml").write_text(TOML.format(kind=kind, axis=axis, range=range) + extra, encoding="utf-8")
+    r, = run(load(tmp_path / "m.toml"), "go")
+    return r
+
+
+def solid(size, at):
+    return bd.Solid.make_box(*size).moved(bd.Location(tuple(np.subtract(at, np.array(size) / 2))))
+
+
+def test_slider_hits_wall(tmp_path):
+    """10 mm 方塊往 +X 走 40；牆在 x=30～34，高度重疊 6：x=25 碰到，滿疊體積 4×10×6＝240。"""
+    r = case(tmp_path, {"wall": solid((4, 40, 40), (32, 0, 22)), "block": solid((10, 10, 10), (0, 0, 3))})
+    (s0, s1, v, s), = r.hits[0].hits
+    assert r.route.drives(s0)["d"] == pytest.approx(25, abs=0.1) and r.route.drives(s1)["d"] == pytest.approx(39, abs=0.1)
+    assert v == pytest.approx(240, abs=0.01)
+
+
+def test_thin_plate_between_samples(tmp_path):
+    """0.1 mm 薄片從旁邊經過 0.05 mm 的刀尖：起始取樣每 2 mm 一次會整個跨過去，加密後要抓到。"""
+    r = case(tmp_path, {"wall": solid((0.05, 20, 20), (21, 0, 0)), "block": solid((0.1, 20, 20), (0, 0, 0))},
+             extra="[clearance]\nvolume = 0.5\n")
+    assert len(r.hits) == 1 and r.hits[0].hits[0][2] == pytest.approx(20, rel=1e-3)
+
+
+def test_near_miss_is_proven(tmp_path):
+    """轉動的桿子離柱子 0.2：不算干涉，要回報 0.2，而且要證明整段都不會碰到。"""
+    r = case(tmp_path, {"wall": solid((10, 10, 10), (35.2, 0, 0)), "block": solid((60, 4, 4), (0, 0, 0))},
+             kind="revolute", axis="[0, 0, 1]", range="[-90, 90]")
+    p, = r.pairs
+    assert not r.hits and len(p.unproven) == len(p.touching) == 0
+    assert p.gap == pytest.approx(35.2 - 5 - np.hypot(30, 2), abs=2e-3)
+
+
+def test_block_inside_hollow(tmp_path):
+    """整個在裡面、表面沒碰到，也是干涉。"""
+    r = case(tmp_path, {"wall": solid((100, 60, 60), (0, 0, 0)), "block": solid((10, 10, 10), (0, 0, 0))}, range="[0, 5]")
+    assert r.hits and r.hits[0].hits[0][2] == pytest.approx(1000, rel=1e-6)
+
+
+def test_expected_overlap_and_bad_label(tmp_path):
+    solids = lambda: {"wall": solid((4, 40, 40), (32, 0, 22)), "block": solid((10, 10, 10), (0, 0, 3))}
+    allow = '[clearance]\nexpected = [{ a = "block", b = "wall", max_volume = %d, reason = "壓入" }]\n'
+    assert not case(tmp_path, solids(), extra=allow % 250).hits
+    (tmp_path / "m.toml").write_text((tmp_path / "m.toml").read_text().replace('"block"] }', '"blokc"] }'))
+    with pytest.raises(ConfigError, match="parts.block.source.labels：「blokc」"):
+        run(load(tmp_path / "m.toml"), "go")
+
+
+def test_coplanar_bars_crossing(tmp_path):
+    """兩根共面的桿子交叉：體積有解析解。CAD 布林在共面時可能悄悄回傳錯的值，要靠網格核對。"""
+    r = case(tmp_path, {"wall": solid((100, 10, 10), (0, 0, 0)), "block": solid((100, 10, 10), (0, 0, 0))},
+             kind="revolute", axis="[0, 0, 1]", range="[30, 90]")
+    p, = r.hits
+    s0, s1, v, s = p.hits[0]
+    assert len(p.hits) == 1 and v == pytest.approx(10 * 100 / np.sin(np.radians(30)), rel=0.01)
+    for s, v in p.volumes.items():
+        assert v == pytest.approx(1000 / np.sin(np.radians(r.route.drives(s)["d"])), rel=0.01)
