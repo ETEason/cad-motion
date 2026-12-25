@@ -37,7 +37,8 @@ def test_calc_reference_runs(tmp_path):
 def test_versions_and_links_agree():
     v = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"] == v
-    assert f"cad-motion@v{v}" in read("SKILL.md")
+    for text in (read("SKILL.md"), (ROOT / "README.md").read_text(encoding="utf-8")):
+        assert re.findall(r"tags/v([\d.]+)\.zip", text) == [v]
     for f in ("SKILL.md", "references/config.md", "references/calc.md"):
         for link in re.findall(r"\]\((?!http)([^)#]+)\)", read(f)):
             assert (SKILL / f).parent.joinpath(link).exists(), link

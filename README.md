@@ -12,7 +12,7 @@
 
 ## 安裝
 
-需要 [uv](https://docs.astral.sh/uv/) 和 git；Python 3.13 由 uv 自己下載，不動系統的 Python。
+需要 [uv](https://docs.astral.sh/uv/)；Python 3.13 由 uv 自己下載，不動系統的 Python。
 
 **給 Claude Code 用**（之後在任何專案說「檢查這個連桿會不會撞到」就會用上）：
 
@@ -26,7 +26,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ git+https://github.com/ETEason/cad-motion@v0.1.0" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.1.1.zip" cad-motion --help
 ```
 
 **下載原始碼**：
