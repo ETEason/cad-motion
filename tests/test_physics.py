@@ -59,7 +59,7 @@ def crank(**extra):
 
 def same_measures(cfg, setup):
     """精確解放進 MuJoCo，兩邊的運動學要一致。"""
-    m = Mechanism(cfg, setup)
+    m = Mechanism(cfg, setup, limits=False)
     p = Physics(m, [])
     for name in m.cfg.poses:
         p.place(m.goto(**m.named(name)))

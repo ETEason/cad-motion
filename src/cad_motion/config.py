@@ -154,6 +154,8 @@ class Joint(_Strict):
     at: Vec3 | None = None
     axis: Vec3 | None = None
     range: Range | None = None
+    stops: tuple[str, str] = ("", "")          # 下限、上限各是什麼擋住的；碰到極限時顯示
+    continuous: bool = False                   # 真的能一直轉、沒有止擋；range 只當滑桿範圍
     lock: float | None = None
     stop_model: Literal["limit", "contact"] = "limit"
     friction: Sourced = Value(value=0)
@@ -169,6 +171,31 @@ class Joint(_Strict):
                 raise ValueError("axis 不可以是零向量")
         if self.range and self.range[0] >= self.range[1]:
             raise ValueError("range 要由小到大")
+        if self.continuous and self.type != "revolute":
+            raise ValueError("只有 revolute 關節能寫 continuous")
+        return self
+
+
+class Interlock(_Strict):
+    """跟另一個關節位置有關的極限：by 在某個值時，joint 的下限、上限。中間用直線內插，頭尾以外維持頭尾的值。
+
+    例：腳架沒收好時，支臂只能折到 88 度。兩邊都擋：折過頭之後，腳架也轉不回來。
+    """
+
+    joint: str
+    by: str
+    low: list[Range] = []                      # [[by 的值, joint 的下限], …]
+    high: list[Range] = []                     # [[by 的值, joint 的上限], …]
+    setups: list[str] = []                     # 省略＝每個組態
+    note: str = ""                             # 是什麼擋住的
+
+    @model_validator(mode="after")
+    def _order(self):
+        if not (self.low or self.high):
+            raise ValueError("low、high 至少寫一個")
+        for t in (self.low, self.high):
+            if any(a[0] >= b[0] for a, b in zip(t, t[1:])):
+                raise ValueError("low、high 的第一個數字（by 的值）要由小到大")
         return self
 
 
@@ -203,6 +230,7 @@ class Drive(_Strict):
 class Setup(_Strict):
     lock: dict[str, float] = {}
     drive_range: dict[str, Range] = {}
+    stops: dict[str, tuple[str, str]] = {}     # 這個組態的 drive_range 是什麼擋住的 [下限, 上限]
     omit: list[str] = []
 
 
@@ -282,6 +310,7 @@ class Config(_Strict):
     joints: dict[str, Joint]
     loops: list[Loop] = []
     couplings: list[Coupling] = []
+    interlocks: list[Interlock] = []
     drives: dict[str, Drive] = {}
     setups: dict[str, Setup] = {}
     poses: dict[str, dict[str, float | Literal["min", "max"]]] = {}
@@ -346,23 +375,53 @@ class Config(_Strict):
                 joint(f"setups.{n}.lock", k)
                 if k in dj:
                     out.append(f"setups.{n}.lock：「{k}」同時是驅動關節")
+                elif moving(k) and J[k].range and not J[k].range[0] <= s.lock[k] <= J[k].range[1]:
+                    out.append(f"setups.{n}.lock.{k}：{s.lock[k]:g} 超出關節的極限 {J[k].range[0]:g}～{J[k].range[1]:g}")
             for k, v in s.drive_range.items():
                 if k not in self.drives:
                     out.append(f"setups.{n}.drive_range：沒有驅動「{k}」")
                 if v[0] > v[1]:
                     out.append(f"setups.{n}.drive_range.{k}：要由小到大（兩個數相同＝固定不動）")
+                if (d := J.get(self.drives[k].joint) if k in self.drives else None) and d.range and not d.continuous and (v[0] < d.range[0] or v[1] > d.range[1]):
+                    out.append(f"setups.{n}.drive_range.{k}：{v[0]:g}～{v[1]:g} 超出關節的極限 {d.range[0]:g}～{d.range[1]:g}")
+            for k in s.stops:
+                if k not in s.drive_range:
+                    out.append(f"setups.{n}.stops.{k}：要配同名的 drive_range")
             for k in s.omit:
                 part(f"setups.{n}.omit", k)
                 if any(j.parent == k for j in J.values()) or any(k in (l.a, l.b) for l in self.loops):
                     out.append(f"setups.{n}.omit：「{k}」還連著其他零件，不能拿掉")
-        for n, d in self.drives.items():
-            if d.joint in J and J[d.joint].range is None and any(
-                    n not in s.drive_range for s in (self.setups or {"": Setup()}).values()):
-                out.append(f"joints.{d.joint}.range：驅動關節必須有範圍")
-        for n, p in self.poses.items():
-            for k in p:
+        for n, j in J.items():
+            if j.type == "fixed":
+                continue
+            if j.range is None and not (j.continuous and n not in dj):
+                out.append(f"joints.{n}.range：每個會動的關節都要寫實際的極限 [下限, 上限]，以及 stops（是什麼擋住的）；"
+                           + ("驅動關節一定要有 range" if j.continuous else "真的能一直轉就寫 continuous = true")
+                           + "。不知道數字時先寫寬一點，再用 cad-motion limits 找出零件相碰的位置")
+            elif j.lock is not None and j.range and not j.range[0] <= j.lock <= j.range[1]:
+                out.append(f"joints.{n}.lock：{j.lock:g} 超出極限 {j.range[0]:g}～{j.range[1]:g}")
+        for i, r in enumerate(self.interlocks):
+            for k in (r.joint, r.by):
+                joint(f"interlocks[{i}]", k)
+                if k in J and not moving(k):
+                    out.append(f"interlocks[{i}]：「{k}」是 fixed 關節")
+            if r.joint == r.by:
+                out.append(f"interlocks[{i}].by：不能是同一個關節")
+            for k in r.setups:
+                if k not in self.setups:
+                    out.append(f"interlocks[{i}].setups：沒有組態「{k}」")
+
+        def reach(where, step, setups):
+            """寫死的驅動值至少要有一個組態做得到。"""
+            for k, v in step.items():
                 if k not in self.drives:
-                    out.append(f"poses.{n}：沒有驅動「{k}」")
+                    out.append(f"{where}：沒有驅動「{k}」")
+                elif not isinstance(v, str) and self.drives[k].joint in J:
+                    R = [r for s in setups or [""] if (r := self.setups.get(s, Setup()).drive_range.get(k) or J[self.drives[k].joint].range)]
+                    if R and not any(a - 1e-6 <= v <= b + 1e-6 for a, b in R):
+                        out.append(f"{where}.{k}：{v:g} 超出極限 " + "、".join(dict.fromkeys(f"{a:g}～{b:g}" for a, b in R)))
+        for n, p in self.poses.items():
+            reach(f"poses.{n}", p, self.setups)
         for n, m in self.measures.items():
             if m.part:
                 part(f"measures.{n}.part", m.part)
@@ -375,9 +434,7 @@ class Config(_Strict):
                 if k not in self.setups:
                     out.append(f"motions.{n}.setups：沒有組態「{k}」")
             for i, step in enumerate(m.steps):
-                for k in step:
-                    if k not in self.drives:
-                        out.append(f"motions.{n}.steps[{i}]：沒有驅動「{k}」")
+                reach(f"motions.{n}.steps[{i}]", step, m.setups or self.setups)
         for i, pair in enumerate(self.contact.ignore):
             for k in pair:
                 part(f"contact.ignore[{i}]", k)

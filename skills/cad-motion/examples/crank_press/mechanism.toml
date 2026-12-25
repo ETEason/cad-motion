@@ -38,7 +38,8 @@ parent = "base"
 child = "crank"
 at = [0, 0, 0]
 axis = [0, -1, 0]                             # 右手定則：正值讓曲柄銷往上走
-range = [0, 360]                              # 有驅動的關節必須寫範圍
+range = [0, 360]                              # 滑桿範圍
+continuous = true                             # 曲柄真的能一直轉，沒有止擋；其他關節都要寫實際的極限
 friction = { value = 5, basis = "assumed" }
 [joints.rod]
 type = "revolute"
@@ -46,6 +47,7 @@ parent = "crank"
 child = "rod"
 at = [25, 0, 0]
 axis = [0, -1, 0]
+continuous = true                             # 曲柄每轉一圈，連桿相對曲柄也轉一圈
 friction = { value = 1, basis = "assumed" }
 [joints.slide]
 type = "slider"
@@ -53,6 +55,8 @@ parent = "base"
 child = "slider"
 at = [115, 0, 0]
 axis = [1, 0, 0]
+range = [-50, 0]                              # 行程＝曲柄半徑的兩倍
+stops = ["曲柄轉到最近的死點", "曲柄轉到最遠的死點"]    # 是什麼擋住的；碰到極限時會顯示
 friction = { value = 0.2, basis = "assumed" } # N
 
 # ---- 封閉迴路 ----  樹接不完的那個接點：連桿另一端 ↔ 滑塊

@@ -95,6 +95,10 @@ class Physics:
         m = self.model
         self._dyn = [n for n in mech.moving if n not in mech.locks]
         self._qadr = {n: m.joint(n).qposadr[0] for n in self._dyn}
+        by = {n for r in mech._rules for n in (r.joint, r.by)}
+        self._linked = [(n, m.joint(n).id) for n in self._dyn if n in by and self.cfg.joints[n].stop_model == "limit"]
+        for _, i in self._linked:
+            m.jnt_limited[i] = 1
         self._hold = {k: m.equality(f"hold {k}").id for k in mech.drives}
         self.reset(mech.pose)
 
@@ -124,8 +128,17 @@ class Physics:
             self.data.eq_active[i] = 0
         self.hold(**self._kept)
 
+    def _interlock(self):
+        """interlocks：極限跟著其他關節的位置變。"""
+        L = self.mech.limits_at(self.joints())
+        for n, i in self._linked:
+            a, b, *_ = L[n]
+            self.model.jnt_range[i] = [U.joint_to_si(self.cfg.joints[n].type, float(np.clip(v, -1e5, 1e5))) for v in (a, b)]
+
     def step(self, n=1):
         for _ in range(n):
+            if self._linked:
+                self._interlock()
             self.data.qfrc_applied[:] = 0
             for f in self.cfg.forces:
                 if f.enabled and f.part in self.mech.parts:
@@ -166,7 +179,11 @@ class Physics:
         return gap
 
     def versus_exact(self, exact: Mechanism) -> dict[str, float]:
-        """同一個驅動值下，和精確解的差（量測值）。exact 會被移動到那個姿勢。"""
+        """同一個驅動值下，和精確解的差（量測值）。exact 會被移動到那個姿勢。
+
+        止擋在 MuJoCo 是軟的，會稍微超過一點，所以 exact 不管極限。
+        """
+        exact.limited = False
         q = self.joints()
         exact.goto(**{k: q[j] for k, j in exact.drives.items()})
         mine, ref = self.measures(), exact.measures()
@@ -256,8 +273,8 @@ class Physics:
             a = dict(name=n, type="hinge" if j.type == "revolute" else "slide", axis=_s(mech._ax[n]),
                      pos=_s((np.array(j.at) - o) * U.M), damping=_s(U.damping_to_si(j.type, j.damping.value)),
                      frictionloss=_s(U.friction_to_si(j.type, j.friction.value)), solreflimit=SOLREF, solimplimit=SOLIMP)
-            rng = next((mech.drive_range(k) for k, d in mech.drives.items() if d == n), j.range)
-            if rng and j.stop_model == "limit":
+            rng = mech._range.get(n)                   # 會動的關節都有極限；continuous 除外
+            if rng and rng[0] < rng[1] and j.stop_model == "limit":
                 a["range"] = _s([U.joint_to_si(j.type, v) for v in rng])
             ET.SubElement(b, "joint", a)
         for n in mech.parts:

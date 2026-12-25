@@ -43,7 +43,9 @@ parent = "base"
 child = "arm"
 at = [0, 0, 0]                                # revolute、slider 必填
 axis = [0, 1, 0]                              # 同上；右手定則，不必是單位向量
-range = [0, 90]                               # 有驅動的關節必填
+range = [0, 90]                               # 必填（fixed 除外）：實際的物理極限，走到就停。從動關節也要寫
+stops = ["根部止擋", "碰到底座"]              # 下限、上限各是什麼擋住的；碰到極限時會顯示
+continuous = false                            # true：真的能一直轉、沒有止擋（只給 revolute）；從動的可以不寫 range，有驅動的 range 只當滑桿範圍
 lock = 0                                      # 鎖在這個值（例如調好長度的伸縮桿）；組態可以改
 stop_model = "limit"                          # limit：到 range 就停；contact：用 collision 形狀擋
 friction = { value = 20, basis = "assumed" }  # N·mm；slider 是 N。也可只寫數字
@@ -61,6 +63,14 @@ axis = [0, 1, 0]
 joint = "arm_l"
 terms = { arm_r = 1 }
 
+[[interlocks]]                                # 極限跟著另一個關節變：腳架沒收好時，支臂只能折到 80°
+joint = "hinge"
+by = "leg"
+high = [[0, 80], [15, 80], [20, 90]]          # [[by 的值, joint 的上限], …]；中間直線內插，頭尾以外維持頭尾的值
+low = [[0, 0]]                                # 下限，寫法相同；low、high 至少寫一個
+setups = ["長桿"]                             # 省略＝每個組態
+note = "支臂撞腳架"
+
 # ---- 驅動、組態、姿勢、動作 ----
 [drives.fold]                                 # 畫面上的滑桿；數量＝機構的自由度
 joint = "hinge"
@@ -68,7 +78,8 @@ label = "收折"
 hold = false                                  # true：物理模式中不放開
 [setups."長桿"]                               # 同一機構的不同狀態
 lock = { tube = 30 }
-drive_range = { fold = [0, 85] }              # 兩個數相同＝固定不動
+drive_range = { fold = [0, 85] }              # 不能超出關節的 range；兩個數相同＝固定不動
+stops = { fold = ["", "桿子撞牆"] }           # 這個組態的 drive_range 是什麼擋住的；空字串＝沿用關節的
 omit = ["screen"]                             # 這個組態拿掉的零件（後面不能還連著東西）
 [poses]
 "收起" = { fold = "max" }                     # 數字、"min" 或 "max"
@@ -117,3 +128,16 @@ reason = "熱熔螺母壓入"
 from = [1, 1, 0.5]                            # 從哪個方向看
 background = "#DDE3EA"
 ```
+
+## 物理極限怎麼訂
+
+每個會動的關節都要有極限，不然會畫出實際做不到的樣子。依序找：
+
+1. **原始碼、圖面、實物**：止擋角度、長槽兩端、行程、型錄。
+2. **用 CAD 找**：`range` 先寫寬一點，跑 `cad-motion limits mechanism.toml`。它把每個驅動往兩邊走到零件真的相碰，並印出是哪兩個零件。
+   會互相影響的，用 `--at 驅動=數字` 換起點多跑幾次，把結果寫成 `[[interlocks]]`。
+3. **從動關節**照抄 `limits` 印出的「走過」範圍，往外取整 0.01；它們跟著驅動停，不要比驅動先到。
+
+數字往安全側取整（早一點停）。內插的兩點之間如果曲線往不安全的方向彎，就多加幾點。
+改完再跑一次 `limits`：極限寫得太寬、或允許的範圍裡有零件相碰，都會標 ✗，結束碼 2。
+它是取樣檢查，偏差約 0.05 mm；整段動作要證明不相碰，用 `clearance`。

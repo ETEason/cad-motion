@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import time
 
@@ -161,6 +162,9 @@ class Page:
         self.start = {**c.defaults, **(values or {})}
         self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items()}
         self.nodes, self.seen, self.note = [], None, ""
+        self.good, self.stop = dict(c.defaults), ""       # 上一組實體做得到的輸入；停在極限的原因
+        if t := c.blocked(c.run(self.start)):
+            raise ConfigError(f"這組數字實體做不到：{t}")
         self.cad = {}
         if c.parts:
             try:
@@ -282,7 +286,10 @@ class Page:
                 arg.send_file_download(f"params_{self.c.path.stem}.json", self.c.dumps(self.values()).encode(), save_immediately=True)
                 self.file_note.content = "已送到瀏覽器的下載資料夾"
             elif kind == "load":
-                self._set(self.c.read(arg[1], arg[0]))
+                v = self.c.read(arg[1], arg[0])
+                if t := self.c.blocked(self.c.run(v)):
+                    raise ConfigError(f"{arg[0]} 的數字實體做不到，沒有載入：{t}")
+                self._set(v)
                 self.file_note.content = f"已載入 {arg[0]}"
         except (ConfigError, CalcError, OSError) as e:
             self.file_note.content = f"⚠ {e}".replace("\n", "\n\n")
@@ -294,12 +301,13 @@ class Page:
         with self.server.atomic():
             for k, s in self.sliders.items():
                 s.value = float(values[k])
+        self.good, self.stop = dict(values), ""
 
     # ---- 更新 ----
     def tick(self):
         while not self.events.empty():
             self.handle(*self.events.get_nowait())
-        v = self.values()
+        v = self._limit(self.values())
         state = (tuple(v.values()), self.charts and self.axis.value, self.use_cad.value)
         if state != self.seen:
             self.seen = state
@@ -313,6 +321,25 @@ class Page:
             if c.job and time.perf_counter() < until and c.work(until):
                 c.show(v, self.result)
 
+    def _limit(self, v):
+        """滑桿拉過物理極限時，停在極限前的最後一格。"""
+        if v == self.good:
+            return v
+        to, why = self.c.reach(self.good, v)
+        if why:
+            for k, i in self.c.inputs.items():         # 往做得到的那一側取整到滑桿的刻度
+                if v[k] != self.good[k]:
+                    n = (to[k] - i.lo) / i.tick
+                    to[k] = i.lo + i.tick * (math.floor(n + 1e-6) if v[k] > self.good[k] else math.ceil(n - 1e-6))
+                    if (to[k] - self.good[k]) * (v[k] - self.good[k]) < 0:
+                        to[k] = self.good[k]
+            if self.c.blocked(self.c.run(to)):
+                to = self.good
+            self._set(to)
+            self.seen = None
+        self.good, self.stop = dict(to), why
+        return to
+
     def _update(self, v):
         try:
             self.result = self.c.run(v)
@@ -322,7 +349,8 @@ class Page:
             self.status.content = f"⚠ **這組數字算不出來**：{e}"
             return
         bad = self.c.problems(self.result)
-        self.status.content = "✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items())
+        stop = f"⛔ **到物理極限了，實體過不去**：{self.stop}\n\n" if self.stop else ""
+        self.status.content = stop + ("✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items()))
         self.text.content = self._table(bad)
         with self.server.atomic():
             nodes = [draw(self.server.scene, f"/calc/{n}", s, self.unit) for n, s in enumerate(self._place(shapes))]

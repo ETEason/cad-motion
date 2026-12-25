@@ -31,7 +31,7 @@ def fourbar(a, b, c, d, start, side=1.0, rng=(-400, 400)):
     C = circle_hit(A, Q, b, c, side)
     j = lambda p, ch, at, **k: dict(type="revolute", parent=p, child=ch, at=to3(at), axis=AXIS, **k)
     cfg = parse({"schema": 1, "name": "fourbar", "parts": {"base": {"fixed": True}, "crank": {}, "coupler": {}, "rocker": {}},
-                 "joints": {"in": j("base", "crank", O, range=rng), "mid": j("crank", "coupler", A), "out": j("base", "rocker", Q)},
+                 "joints": {"in": j("base", "crank", O, range=rng), "mid": j("crank", "coupler", A, continuous=True), "out": j("base", "rocker", Q, range=(-400, 400))},
                  "loops": [dict(name="close", type="revolute", a="coupler", b="rocker", at=to3(C), axis=AXIS)],
                  "drives": {"crank": {"joint": "in"}},
                  "measures": {"C": dict(type="point", part="rocker", at=to3(C), component="x")}})
@@ -79,8 +79,8 @@ def test_slider_crank_matches_closed_form():
     ax = tuple(TILT.apply([1, 0, 0]))
     cfg = parse({"schema": 1, "name": "slider_crank", "parts": {"base": {"fixed": True}, "crank": {}, "rod": {}, "piston": {}},
                  "joints": {"in": dict(type="revolute", parent="base", child="crank", at=to3((0, 0)), axis=AXIS, range=(-360, 360)),
-                            "mid": dict(type="revolute", parent="crank", child="rod", at=to3(A), axis=AXIS),
-                            "out": dict(type="slider", parent="base", child="piston", at=to3(B), axis=ax)},
+                            "mid": dict(type="revolute", parent="crank", child="rod", at=to3(A), axis=AXIS, continuous=True),
+                            "out": dict(type="slider", parent="base", child="piston", at=to3(B), axis=ax, range=(-200, 200))},
                  "loops": [dict(name="pin", type="revolute", a="rod", b="piston", at=to3(B), axis=AXIS)],
                  "drives": {"crank": {"joint": "in"}}})
     m = Mechanism(cfg)

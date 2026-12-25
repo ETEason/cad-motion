@@ -146,3 +146,22 @@ def test_missing_cad_still_calculates(make, capsys):
 def test_cad_errors_point_at_the_place(make, swap, message):
     with pytest.raises(ConfigError, match=message):
         load_calc(make(GOOD, *CAD, swap))
+
+
+STOP = (('lo=20, hi=100, note="再大會卡住")', 'lo=20, hi=100, note="再大會卡住", stop=True)'),)
+
+
+def test_stop_limits_the_input(make):
+    """夾角的物理極限 100°：a＝3、b＝4 時，c 最多 √(25 − 24·cos100°)＝5.401。"""
+    c = load_calc(make(GOOD, *STOP))
+    to, why = c.reach(c.defaults, {**c.defaults, "c": 6.5})
+    assert to["c"] == pytest.approx(5.4005, abs=1e-3) and "夾角 要 ≤ 100（再大會卡住）" in why
+    assert c.reach(c.defaults, {**c.defaults, "c": 5.2}) == ({**c.defaults, "c": 5.2}, "")
+    with pytest.raises(ConfigError, match="實體做不到"):
+        c.save({**c.defaults, "c": 6.5})
+    assert load_calc(make(GOOD)).reach(c.defaults, {**c.defaults, "c": 6.5})[1] == ""      # 沒寫 stop 的只是警告
+
+
+def test_defaults_must_be_possible(make):
+    with pytest.raises(ConfigError, match="預設值就超出物理極限"):
+        load_calc(make(GOOD, (STOP[0][0], 'lo=20, hi=80, stop=True)')))

@@ -24,7 +24,7 @@ from .config import Config, ConfigError
 from .geometry import color, load_pieces
 from .interference import Route
 from .physics import COLLIDE, STAND_IN, TIMESTEP, VISUAL, Physics
-from .solver import MAX_STEP, Mechanism, SolveError
+from .solver import MAX_STEP, LimitError, Mechanism, SolveError
 from .units import M
 
 HOST = "127.0.0.1"
@@ -132,6 +132,8 @@ class App:
         self._syncing = False
         self.play = None                              # 播放中的動作：(Route, 走到哪)
         self.target: dict[str, float] = {}            # 姿勢模式正要走到的驅動值
+        self.queue: list[dict[str, float]] = []       # 之後還要走的
+        self.final: dict[str, float] = {}             # 姿勢按鈕的目標；直接走會碰到極限時，用它重新排順序
         self.note = ""
         try:
             self.pieces = load_pieces(cfg)
@@ -177,18 +179,20 @@ class App:
             self.show_col.on_update(lambda _: self.events.put(("shapes", None)))
         self.table = g.add_markdown("")
         with g.add_folder("說明", expand_by_default=False):
-            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。\n\n"
+            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。碰到物理極限（止擋、行程、零件相碰）會停住，並說明是什麼擋住的。\n\n"
                            "**物理模式**：從目前姿勢放開。按住 Ctrl＋滑鼠右鍵拖零件；加 Shift 改在水平面移動。"
                            "位置以姿勢模式為準，物理模式的迴路會有小殘差。")
         with g.add_folder("假設值", expand_by_default=False):
             g.add_markdown("\n".join(f"- {a}" for a in self.cfg.assumptions()) or "沒有")
+        with g.add_folder("物理極限", expand_by_default=False):
+            self.limits = g.add_markdown("")
 
     # ---- 模型 ----
     def load(self, setup):
         self.mech = Mechanism(self.cfg, setup)
         self.exact = Mechanism(self.cfg, setup)        # 物理模式比對用
         self.phys = Physics(self.mech, self.pieces)
-        self.play, self.target = None, {}
+        self.play, self.target, self.queue, self.final = None, {}, [], {}
         self.set_mode(False)
         self.server.scene.reset()
         self.scene = ViserMujocoScene(self.server, self.phys.model, num_envs=1)
@@ -203,6 +207,7 @@ class App:
             if hi > lo:
                 self._sync(s, lo, hi, self.mech.drive_values()[k])
         self._camera()
+        self.limits.content = "\n".join(f"- {t}" for t in self.mech.limit_table())
         self.status, self.dirty = "", True
 
     def _camera(self):
@@ -300,7 +305,7 @@ class App:
             return                                     # 程式自己改了下拉選單，不是使用者選的
         if kind == "drive" and abs(self.sliders[arg].value - {**self.mech.drive_values(), **self.target}[arg]) < 0.006:
             return                                     # 同上，滑桿跟著播放或姿勢移動
-        self.status, self.play = "", None
+        self.status, self.play, self.queue, self.final = "", None, [], {}
         if kind == "setup" and arg != self.mech.setup_name:
             self.load(arg)
         elif kind == "mode" and arg != self.physics_on:
@@ -322,8 +327,9 @@ class App:
                 self._switch(other)
                 self.status = f"「{now}」做不到「{arg}」，已換到「{other}」"
             self.set_mode(False)
-            self.target = self.mech.named(arg)
-            self._sync_all(self.target)
+            to = self.mech.named(arg)
+            self.target, self.final = dict(to), to
+            self._sync_all(to)
         elif kind == "drive" and not self.physics_on:
             self.target[arg] = self.sliders[arg].value
         self.dirty = True
@@ -361,9 +367,17 @@ class App:
             now = self.mech.drive_values()
             n = max(abs(v - now[k]) / MAX_STEP[self.cfg.joints[self.mech.drives[k]].type] for k, v in self.target.items())
             self._go({k: now[k] + (v - now[k]) / max(1.0, n) for k, v in self.target.items()})
-            if n <= 1 or self.status.startswith("⚠"):
-                self.target = {}
-                self._sync_all()
+            if self.status.startswith("⛔") and self.final:       # 一起走會碰到極限：換成一個一個走，排得出來就繼續
+                steps, self.final = self.mech.plan(**self.final), {}
+                if len(steps) > 1:
+                    self.status, self.target, self.queue = "", steps[0], steps[1:]
+                    continue
+            if self.status:
+                self.queue = []
+            if n <= 1 or self.status:
+                self.target = self.queue.pop(0) if self.queue else {}
+                if not self.target:
+                    self._sync_all()
         self.dirty = True
 
     def _sync_all(self, values=None):
@@ -375,6 +389,8 @@ class App:
     def _go(self, drives):
         try:
             self.mech.goto(**drives)
+        except LimitError as e:
+            self.status = f"⛔ {e}"
         except SolveError as e:
             self.status = f"⚠ {e}"
         self.phys.reset(self.mech.pose)
@@ -435,8 +451,8 @@ class App:
             rows = [f"| {m.label or n} | {v[n]:.2f}{u(m)} |" for n, m in self.cfg.measures.items() if n in v]
             head = "| 精確解 | 數值 |\n|---|---|\n"
             tail = f"\n\n封閉誤差 {self.mech.pose.closure:.1e} mm"
-            if self.mech.pose.out_of_range:
-                tail += "\n\n⚠ 超出範圍：" + "；".join(self.mech.pose.out_of_range)
+        if not self.status.startswith("⛔") and (stop := (self.mech.touching(q, 0.1) if self.physics_on else self.mech.touching())):
+            tail += "\n\n頂著極限：" + "；".join(stop[:4])
         text = head + "\n".join(rows) + tail + "".join(f"\n\n{x}" for x in (self.status, self.note) if x)
         if text != self.table.content:
             self.table.content = text

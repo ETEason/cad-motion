@@ -3,11 +3,13 @@
 每個關節是繞（或沿）參考姿勢下一條固定直線的螺旋運動，零件的位移＝從根到零件所有螺旋的乘積。
 未知數是沒被驅動、也沒被鎖定的關節值；方程式是迴路的接點重合、軸平行，以及連動比例。
 從參考姿勢（所有關節值 0，迴路必定封閉）連續走到目標，不從外面猜解，所以不會跳到另一組解。
+每一步都檢查所有關節的物理極限（range、interlocks）：碰到就停在極限位置，並說明是什麼擋住的。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import permutations
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -20,10 +22,15 @@ CLOSURE_TOL = 1e-6           # 求解時的收斂門檻（mm）；驗收門檻 0
 SINGULAR = 1e-5              # 無因次奇異值低於此視為死點或自由度不足
 MAX_STEP = {"revolute": 2.0, "slider": 5.0}      # 一步最多走多少（度、mm）
 MIN_FRACTION = 2.0 ** -14
+LIMIT_TOL = 1e-3             # 超過極限這麼多（度、mm）才算碰到；只吸收設定檔的四捨五入
 
 
 class SolveError(RuntimeError):
     """走不到目標：機構到了極限、死點，或自由度不對。"""
+
+
+class LimitError(SolveError):
+    """碰到物理極限。機構停在極限位置。"""
 
 
 def _unit(v):
@@ -57,7 +64,6 @@ class Pose:
     closure: float                                         # 迴路接點最大距離（mm）
     axis_error: float                                      # 迴路軸最大夾角（度）
     margin: float                                          # 離死點多遠：最小奇異值，0＝死點
-    out_of_range: list[str]                                # 超出 range 的從動關節
 
     def point(self, part, p):
         R, t = self.parts[part]
@@ -77,9 +83,12 @@ def measure(m: Measure, parts, joints) -> float:
 
 
 class Mechanism:
-    """一份設定檔＋一個組態。用 goto() 移動，狀態記在 self.pose。"""
+    """一份設定檔＋一個組態。用 goto() 移動，狀態記在 self.pose。
 
-    def __init__(self, cfg: Config, setup: str | None = None):
+    limits=False：不管極限。只給找極限（limits.py）和故意走過頭的檢查用。
+    """
+
+    def __init__(self, cfg: Config, setup: str | None = None, limits: bool = True):
         self.cfg = cfg
         self.setup_name = setup or next(iter(cfg.setups), "")
         if self.setup_name and self.setup_name not in cfg.setups:
@@ -114,6 +123,18 @@ class Mechanism:
 
         self._loops = [(l.a, l.b, np.array(l.at, float), _unit(l.axis) if l.type == "revolute" else None) for l in cfg.loops]
         self._masks = {}
+        by = {j: k for k, j in self.drives.items()}
+        self._range = {n: self.drive_range(by[n]) if n in by else J[n].range for n in self.moving if not J[n].continuous}
+        self._why = {}
+        for n, r in self._range.items():               # 組態把範圍縮小時，用組態寫的原因
+            if r and n in by and (own := J[n].range) and (r[0] > own[0] or r[1] < own[1]):
+                s = self.setup.stops.get(by[n], ("", ""))
+                self._why[n] = tuple(s[i] or (J[n].stops[i] if r[i] == own[i] else f"組態「{self.setup_name}」的範圍") for i in (0, 1))
+            else:
+                self._why[n] = J[n].stops
+        self._rules = [r for r in cfg.interlocks if (not r.setups or self.setup_name in r.setups) and {r.joint, r.by} <= set(self.moving)]
+        self._label = {n: (cfg.drives[by[n]].label or by[n]) if n in by else n for n in self.moving}
+        self.limited = False                           # 走到起始姿勢之前先不管
 
         q0 = dict.fromkeys(self.moving, 0.0)
         A = self._jac(q0, self._free)
@@ -130,6 +151,9 @@ class Mechanism:
         start = {k: float(np.clip(0.0, *self.drive_range(k))) for k in self.drives}
         self.goto(**start)
         self.home = self.pose
+        if limits and (bad := self.broken(self.pose.joints)):
+            raise SolveError(f"組態「{self.setup_name or '（預設）'}」的起始姿勢就超出極限：" + "；".join(bad))
+        self.limited = limits
 
     # ---- 對外 ----
     def drive_range(self, drive: str) -> tuple[float, float]:
@@ -143,8 +167,115 @@ class Mechanism:
         return {k: (self.drive_range(k)[v == "max"] if isinstance(v, str) else float(v))
                 for k, v in self.cfg.poses[name].items()}
 
+    def _rule(self, r, x):
+        """interlock 在 by＝x 時的 (下限, 上限)。"""
+        at = lambda t, none: float(np.interp(x, *zip(*t))) if t else none
+        return at(r.low, -np.inf), at(r.high, np.inf)
+
+    def limits_at(self, q) -> dict[str, tuple[float, float, str, str]]:
+        """目前姿勢下每個關節實際能走的範圍：{關節: (下限, 上限, 下限的原因, 上限的原因)}。含 interlocks。"""
+        out = {n: (*r, *self._why[n]) if r else (-np.inf, np.inf, "", "") for n in self.moving for r in [self._range.get(n)]}
+
+        def tighten(n, lo, hi, why):
+            a, b, wa, wb = out[n]
+            out[n] = max(a, lo), min(b, hi), why if lo > a else wa, why if hi < b else wb
+        for r in self._rules:
+            x, y = q[r.by], q[r.joint]
+            tighten(r.joint, *self._rule(r, x), r.note)
+            # 反過來：joint 停在 y 時，by 能走到哪
+
+            def room(x, r=r, y=y):
+                lo, hi = self._rule(r, x)
+                return min(hi - y, y - lo)
+            knots = sorted({k for t in (r.low, r.high) for k, _ in t})
+            side = []
+            for K in ([x, *(k for k in reversed(knots) if k < x)], [x, *(k for k in knots if k > x)]):
+                f, edge = [room(k) for k in K], None
+                for k0, k1, f0, f1 in zip(K, K[1:], f, f[1:]):
+                    if (f0 < 0) != (f1 < 0):
+                        edge = k0 + (k1 - k0) * f0 / (f0 - f1)
+                        break
+                side.append(edge)
+            left, right = side
+            if room(x) >= 0:
+                tighten(r.by, -np.inf if left is None else left, np.inf if right is None else right, r.note)
+            elif left is not None and (right is None or x - left <= right - x):       # 已經稍微超過（物理模式會有一點）：推回最近的一邊
+                tighten(r.by, -np.inf, left, r.note)
+            elif right is not None:
+                tighten(r.by, right, np.inf, r.note)
+        return out
+
+    def _mark(self, n):
+        return "°" if self.cfg.joints[n].type == "revolute" else " mm"
+
+    def _say(self, n, v, why):
+        return f"{self._label[n]} {round(v, 2):g}{self._mark(n)}" + (f"（{why}）" if why else "")
+
+    def broken(self, q) -> list[str]:
+        """超出極限的關節。q 要含所有會動的關節。驅動關節自己就到極限時，不再列跟著它走的關節。"""
+        out, main = [], set()
+        for n, (a, b) in self._range.items():
+            why = self._why[n]
+            if not a - LIMIT_TOL <= q[n] <= b + LIMIT_TOL:
+                out.append(self._say(n, a, why[0]) if q[n] < a else self._say(n, b, why[1]))
+                if n in self._given:
+                    main.add(len(out) - 1)
+        if main:
+            return [out[i] for i in sorted(main)]
+        for r in self._rules:
+            a, b = self._rule(r, q[r.by])
+            if not a - LIMIT_TOL <= q[r.joint] <= b + LIMIT_TOL:
+                side = f"最少 {round(a, 2):g}" if q[r.joint] < a else f"最多 {round(b, 2):g}"
+                out.append(f"{self._say(r.by, q[r.by], '')} 時，{self._label[r.joint]}{side}{self._mark(r.joint)}" + (f"（{r.note}）" if r.note else ""))
+        return out
+
+    def limit_table(self) -> list[str]:
+        """每個會動的關節的極限和原因，給人看的。"""
+        out = []
+        for n in self.moving:
+            u, j = self._mark(n), self.cfg.joints[n]
+            if n in self.locks:
+                out.append(f"{self._label[n]}：固定在 {self.locks[n]:g}{u}" + (f"（可調範圍 {j.range[0]:g}～{j.range[1]:g}{u}）" if j.range else ""))
+            elif n not in self._range:
+                out.append(f"{self._label[n]}：可以一直轉，沒有止擋")
+            else:
+                a, b = self._range[n]
+                side = [f"{x}：{w}" for x, w in zip(("下限", "上限"), self._why[n]) if w]
+                out.append(f"{self._label[n]}：{a:g}～{b:g}{u}" + (f"（{'；'.join(side)}）" if side else "（沒寫原因）"))
+        out += [f"{self._label[r.joint]}還受{self._label[r.by]}限制" + (f"（{r.note}）" if r.note else "") for r in self._rules]
+        return out
+
+    def touching(self, q=None, tol=0.02) -> list[str]:
+        """正頂著極限的關節（度、mm 差 tol 以內）。固定不動的不列；有驅動關節頂著時，不再列跟著它走的關節。"""
+        q = q or self.pose.joints
+        hit = [(n, self._say(n, v, w)) for n, (a, b, wa, wb) in self.limits_at(q).items() if n not in self.locks and b - a > tol
+               for v, w in ((a, wa), (b, wb)) if abs(q[n] - v) <= tol]
+        return [t for n, t in hit if n in self._given] or [t for _, t in hit]
+
+    def plan(self, **drives: float) -> list[dict[str, float]]:
+        """到目標的一串轉折點。一起走會碰到極限時，改成一個一個走，找得到順序就用；都不行就回傳直接走。"""
+        now = self.drive_values()
+        move = [k for k, v in drives.items() if abs(v - now[k]) > 1e-9]
+        keep = self.pose
+        orders = permutations(move) if len(move) <= 4 else ()
+        try:
+            for steps in [[{k: drives[k] for k in move}], *([{k: drives[k]} for k in o] for o in orders if len(o) > 1)]:
+                self.pose = keep
+                try:
+                    for s in steps:
+                        self.goto(**s)
+                    return steps
+                except SolveError:
+                    continue
+        finally:
+            self.pose = keep
+        return [dict(drives)]
+
     def goto(self, **drives: float) -> Pose:
-        """連續移動到指定的驅動值。沒給的維持不變。走不到時丟 SolveError，停在原來的姿勢。"""
+        """連續移動到指定的驅動值。沒給的維持不變。
+
+        碰到物理極限時停在極限位置，丟 LimitError；死點走不過去時停在原來的姿勢，丟 SolveError。
+        """
         target = {}
         for k, v in drives.items():
             if k not in self.drives:
@@ -240,12 +371,7 @@ class Mechanism:
             if l.type == "revolute":
                 u = _unit(l.axis)
                 ang = max(ang, float(np.arcsin(min(1.0, np.linalg.norm(np.cross(Ra @ u, Rb @ u)))) / RAD))
-        bad = []
-        for n in self._free:
-            r = self.cfg.joints[n].range
-            if r and not r[0] - 1e-6 <= q[n] <= r[1] + 1e-6:
-                bad.append(f"{n} = {q[n]:.3f}，範圍 {r[0]}～{r[1]}")
-        return Pose(dict(q), D, gap, ang, self._orientation(q)[1], bad)
+        return Pose(dict(q), D, gap, ang, self._orientation(q)[1])
 
     # ---- 連續追蹤 ----
     def _walk(self, target: dict[str, float]):
@@ -260,6 +386,16 @@ class Mechanism:
         while s < 1.0:
             s1 = min(1.0, s + h)
             trial = self._step(q, {n: start[n] + delta[n] * s1 for n in target})
+            if trial is not None and self.limited and (bad := self.broken(trial)):
+                for _ in range(30):                    # 對分找出碰到極限的位置
+                    mid = (s + s1) / 2
+                    trial = self._step(q, {n: start[n] + delta[n] * mid for n in target})
+                    if trial is not None and not (b := self.broken(trial)):
+                        q, s = trial, mid
+                    else:
+                        s1, bad = mid, b if trial is not None else bad
+                self.pose = self._make(q)
+                raise LimitError("到物理極限了：" + "；".join(bad))
             if trial is not None:
                 q, s = trial, s1
                 h = min(hmax, h * 1.5)

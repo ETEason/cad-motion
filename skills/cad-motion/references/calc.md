@@ -10,12 +10,13 @@ INPUTS = {                                                                # 名�
     "load": Input("載重", 10, 0, 50, "N", step=1, group="輸入", note="出處，滑鼠停在滑桿上會顯示"),   # 標籤, 預設, 下限, 上限, 單位
     "arm": Input("力臂", 100, 50, 200, "mm"),
 }
-OUTPUTS = {"moment": Output("力矩", "N·mm", lo=0, hi=4000, digits=1, group="結果", note="超出時顯示的原因")}   # lo、hi＝合格範圍
+OUTPUTS = {"moment": Output("力矩", "N·mm", lo=0, hi=4000, digits=1, group="結果", note="超出時顯示的原因"),   # lo、hi＝合格範圍，超出只標 ⚠
+           "reach": Output("伸出", "mm", hi=180, note="碰到牆", stop=True)}          # stop=True：物理極限，實體過不去，滑桿會停在那裡
 PLOTS = [Plot("力矩", "load", ["moment"])]                                # 標題、x＝輸入、y＝輸出（同單位）；畫面上可以換橫軸
 
 def compute(p):                                                           # 要回傳 OUTPUTS 的每一項，可以多回傳給 scene 用
     if p.arm <= 0: raise ValueError("力臂要大於 0")                       # 算不出來就丟 ValueError，畫面會顯示原因
-    return {"moment": p.load * p.arm, "tip": (p.arm, 0, 0)}
+    return {"moment": p.load * p.arm, "reach": p.arm, "tip": (p.arm, 0, 0)}
 
 PARTS = {"arm": Cad(step="arm.step", labels=["Arm *"], label="支臂", color="#F28C28", colors={"bolt *": "#7D848C"}, opacity=None)}   # 或 stl=…, scale=…
 
@@ -27,6 +28,8 @@ def scene(p, r):                                                          # 可�
 VIEW = (1, 1, 0.5)                                                        # 從哪個方向看
 ```
 
+- **物理極限一定要寫 `stop=True`**：行程到底、撞到東西、夾不住。只是不理想的（畫質、餘裕偏小）不要寫，讓使用者看得到差多少。
+  停在極限時畫面會說明原因；預設值不能超過極限；做不到的數字不能載入，也不能匯出。圖表仍畫出整條曲線和極限的虛線。
 - `why` 有字：這個零件改畫 `instead`，並在畫面上說明。STEP 檔不存在時，也會自動改畫 `instead`。
 - 同一個 `Part` 名稱在一次 `scene` 裡只能出現一次；沒出現的不顯示。
 - 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width)`、`Sheet(corners, color)`、`Ball(at, r, color)`、`Label(text, at)`。

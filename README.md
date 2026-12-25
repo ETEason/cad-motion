@@ -3,6 +3,7 @@
 機構模擬與計算工具，搭配 [text-to-cad](https://github.com/earthtojake/text-to-cad)（cadgen）使用。每個 CAD 專案寫一份設定檔，就能：
 
 - 用**精確求解器**算封閉連桿的位置和角度（四連桿、曲柄滑塊、X 連桿……）；
+- 每個做動都有**物理極限**（止擋、行程、零件相碰），走到就停並說明原因；極限可以用 CAD 實體找出來、核對；
 - 用原始 **CAD 實體**檢查整段動作有沒有干涉、從幾度開始撞、最小間隙多少；
 - 用 **MuJoCo** 看重力、止擋、摩擦，並用滑鼠拖拉；
 - 在瀏覽器裡用真實 CAD 外形操作、播放動作，或輸出成 CAD Viewer 動畫；
@@ -26,7 +27,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.1.1.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.0.zip" cad-motion --help
 ```
 
 **下載原始碼**：
@@ -47,6 +48,7 @@ uv run --extra cad python checks/example.py      # 整套驗收，約 1 分鐘�
 ```bash
 cd skills/cad-motion/examples/crank_press
 uv run --extra cad cad-motion check     mechanism.toml            # 檢查設定和 CAD 名稱，列出重量、假設值
+uv run --extra cad cad-motion limits    mechanism.toml --setup 正常   # 用 CAD 找每個驅動會碰到東西的位置，核對寫的極限
 uv run --extra cad cad-motion solve     mechanism.toml            # 印出整段範圍的量測值
 uv run --extra cad cad-motion clearance mechanism.toml            # 全程干涉檢查；有干涉時結束碼是 2（範例的「有擋塊」故意會撞）
 uv run --extra cad cad-motion animate   mechanism.toml            # 輸出 STEP＋動畫，用 CAD Viewer 開
@@ -73,3 +75,11 @@ uv run --extra cad cad-motion calc      calc.py                   # 滑桿計算
 uv run --extra cad pytest
 uv run --extra cad python checks/example.py
 ```
+
+## 從 0.1 升級
+
+0.2 起，每個會動的關節都要寫 `range`（實際的極限），或明寫 `continuous = true`；沒寫會報錯。找數字的方法見 [config.md](skills/cad-motion/references/config.md) 最後一節。
+
+## 授權
+
+[MIT](LICENSE)

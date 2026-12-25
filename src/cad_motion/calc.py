@@ -3,7 +3,8 @@
 專案檔要有：
     TITLE    標題
     INPUTS   {名稱: Input(標籤, 預設值, 下限, 上限, 單位, …)}
-    OUTPUTS  {名稱: Output(標籤, 單位, …)}；lo、hi 是合格範圍，超出時標 ⚠
+    OUTPUTS  {名稱: Output(標籤, 單位, …)}；lo、hi 是合格範圍，超出時標 ⚠；
+             加 stop=True 代表實體做不到（行程到底、撞到），滑桿會停在那裡
     compute(p) → dict    p.名稱 取輸入值；要回傳 OUTPUTS 的每一項，可以多回傳給 scene 用的東西
 可以有：
     PLOTS    [Plot(標題, x=輸入名稱, y=[輸出名稱])]
@@ -65,6 +66,7 @@ class Output:
     digits: int = 1
     group: str = "結果"
     note: str = ""                          # 超出範圍時顯示的原因
+    stop: bool = False                      # lo、hi 是物理極限：實體過不去，滑桿停在極限
 
     def problem(self, v: float) -> str:
         why = f"（{self.note}）" if self.note else ""
@@ -261,6 +263,35 @@ class Calc:
     def problems(self, result) -> dict[str, str]:
         return {k: t for k, o in self.outputs.items() if (t := o.problem(result[k]))}
 
+    def blocked(self, result) -> str:
+        """實體做不到的原因；做得到是空字串。"""
+        return "；".join(f"{o.label} {t}" for k, o in self.outputs.items() if o.stop and (t := o.problem(result[k])))
+
+    def reach(self, now: dict, want: dict):
+        """從做得到的 now 往 want 走，碰到物理極限就停。回傳 (停在哪, 原因)；走得到時原因是空字串。"""
+        def why(v):
+            try:
+                return self.blocked(self.run(v))
+            except CalcError:
+                return ""                           # 算不出來另外處理，不是極限
+        if not any(o.stop for o in self.outputs.values()):
+            return want, ""
+        at = lambda u: {k: now[k] + (want[k] - now[k]) * u for k in want}
+        n = max(1, *(math.ceil(abs(want[k] - now[k]) / self.inputs[k].tick - 1e-9) for k in want))
+        n, last = min(n, 200), 0.0
+        for i in range(1, n + 1):
+            u = i / n
+            if t := why(at(u)):
+                for _ in range(30):
+                    mid = (last + u) / 2
+                    if s := why(at(mid)):
+                        u, t = mid, s
+                    else:
+                        last = mid
+                return at(last), t
+            last = u
+        return want, ""
+
     def grid(self, x: str, n: int = 61) -> list[float]:
         i = self.inputs[x]
         return [i.lo + (i.hi - i.lo) * k / (n - 1) for k in range(n)]
@@ -288,7 +319,9 @@ class Calc:
         return json.dumps(self.params(values), ensure_ascii=False, indent=2) + "\n"
 
     def save(self, values, path: Path | None = None) -> Path:
-        """預設寫到專案檔旁的 out/，每次一個新檔，不覆蓋舊的。"""
+        """預設寫到專案檔旁的 out/，每次一個新檔，不覆蓋舊的。實體做不到的數字不匯出。"""
+        if t := self.blocked(self.run(values)):
+            raise ConfigError(f"這組數字實體做不到，沒有匯出：{t}")
         text = self.dumps(values)
         if path is None:
             folder = self.path.parent / "out"
@@ -361,6 +394,8 @@ def _problems(m) -> list[str]:
     for k, o in O.items():
         if o.lo is not None and o.hi is not None and o.lo > o.hi:
             out.append(f"OUTPUTS.{k}：lo 大於 hi")
+        if o.stop and o.lo is None and o.hi is None:
+            out.append(f"OUTPUTS.{k}：stop=True 要配 lo 或 hi")
     for n, p in enumerate(getattr(m, "PLOTS", [])):
         if not isinstance(p, Plot):
             out.append(f"PLOTS[{n}]：要用 Plot(…)")
@@ -415,6 +450,8 @@ def load_calc(path: str | Path) -> Calc:
         c.shapes(c.defaults, c.run(c.defaults))
     except CalcError as e:
         raise ConfigError(f"{path.name}：用預設值就算不出來：{e}") from None
+    if t := c.blocked(c.run(c.defaults)):
+        raise ConfigError(f"{path.name}：預設值就超出物理極限：{t}")
     return c
 
 
@@ -423,5 +460,5 @@ def table(c: Calc, values) -> str:
     r = c.run(values)
     bad = c.problems(r)
     rows = [f"{i.label}\t{values[k]:g} {i.unit}" for k, i in c.inputs.items()] + ["----"]
-    rows += [f"{o.label}\t{r[k]:.{o.digits}f} {o.unit}" + (f"\t⚠ {bad[k]}" if k in bad else "") for k, o in c.outputs.items()]
+    rows += [f"{o.label}\t{r[k]:.{o.digits}f} {o.unit}" + (f"\t{'⛔ 實體做不到，' if o.stop else '⚠ '}{bad[k]}" if k in bad else "") for k, o in c.outputs.items()]
     return "\n".join(rows)

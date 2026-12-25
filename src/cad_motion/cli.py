@@ -1,4 +1,4 @@
-"""指令：cad-motion check｜solve｜view｜clearance｜animate 設定檔；cad-motion calc 計算檔.py"""
+"""指令：cad-motion check｜solve｜view｜limits｜clearance｜animate 設定檔；cad-motion calc 計算檔.py"""
 
 from __future__ import annotations
 
@@ -45,6 +45,29 @@ def check_parts(cfg):
             print(f"STEP 裡有 {len(left)} 個零件沒用到（是故意的就不用管）：" + "、".join(left[:10]) + ("…" if len(left) > 10 else ""))
 
 
+def limits(cfg, a) -> int:
+    """用 CAD 找每個驅動會碰到東西的位置，核對設定的極限。"""
+    from .limits import report, search
+    from .solids import load_bodies
+
+    at = {}
+    for x in a.at or []:
+        k, _, v = x.partition("=")
+        try:
+            at[k] = float(v)
+        except ValueError:
+            raise ConfigError("--at 要寫成 驅動=數字，例如 --at fold=45") from None
+        if k not in cfg.drives:
+            raise ConfigError(f"--at：沒有驅動「{k}」；有的是 {', '.join(cfg.drives)}")
+    bodies, bad = load_bodies(cfg), 0
+    for s in [a.setup] if a.setup else cfg.setups or [None]:
+        f = search(cfg, s, at, bodies, log=lambda t: print(t, file=sys.stderr, flush=True))
+        text, wrong = report(cfg, f)
+        print(text, flush=True)
+        bad += wrong
+    return 2 if bad else 0
+
+
 def calc(a) -> int:
     from .calc import load_calc, table
     c = load_calc(a.config)
@@ -71,7 +94,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="cad-motion", description="機構模擬與計算工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, text in (("check", "檢查設定檔和 CAD 來源，列出重量和假設值"), ("solve", "印出一串姿勢的量測值"), ("view", "在瀏覽器開啟"),
-                       ("clearance", "全程干涉檢查（要有 [motions] 和 source）"), ("animate", "把動作輸出成可在 CAD Viewer 播放的 STEP")):
+                       ("limits", "用 CAD 找出每個驅動會碰到東西的位置，核對設定的極限"), ("clearance", "全程干涉檢查（要有 [motions] 和 source）"), ("animate", "把動作輸出成可在 CAD Viewer 播放的 STEP")):
         p = sub.add_parser(name, help=text)
         p.add_argument("config")
         if name != "check":
@@ -81,6 +104,8 @@ def main(argv=None) -> int:
             p.add_argument("--steps", type=int, default=10)
         if name == "view":
             p.add_argument("--port", type=int, default=8090)
+        if name == "limits":
+            p.add_argument("--at", nargs="+", metavar="驅動=數字", help="其他驅動先放在哪裡；預設是起始姿勢")
         if name in ("clearance", "animate"):
             p.add_argument("--motion", help="動作名稱；預設第一個")
             p.add_argument("--out", help="輸出位置；預設在設定檔旁的 out/")
@@ -103,6 +128,8 @@ def main(argv=None) -> int:
                 m = Mechanism(cfg, s)
                 r = "、".join(f"{k} {lo:g}～{hi:g}" for k in m.drives for lo, hi in [m.drive_range(k)])
                 print(f"組態 {s or '（預設）'}：可以求解；驅動 {r}；死點餘裕 {m.pose.margin:.2g}")
+                if s in (None, next(iter(cfg.setups), None)):
+                    print("物理極限（用 cad-motion limits 核對）：\n  " + "\n  ".join(m.limit_table()))
             check_parts(cfg)
             print("假設值：\n  " + ("\n  ".join(cfg.assumptions()) or "沒有"))
         elif a.cmd == "solve":
@@ -113,6 +140,8 @@ def main(argv=None) -> int:
             for i in range(a.steps + 1):
                 p = m.goto(**{k: lo + (hi - lo) * i / a.steps})
                 print("\t".join([f"{m.drive_values()[k]:.2f}", *(f"{v:.3f}" for v in m.measures().values()), f"{p.closure:.1e}", f"{p.margin:.3f}"]))
+        elif a.cmd == "limits":
+            return limits(cfg, a)
         elif a.cmd == "clearance":
             return clearance(cfg, a)
         elif a.cmd == "animate":

@@ -3,6 +3,7 @@
 uv run --extra cad python checks/example.py
 """
 import json
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -60,6 +61,17 @@ def clearance():
     return [("干涉檢查", good, f"「正常」沒有干涉；「有擋塊」離最遠端 {ends[0]:.2f}°、{ends[1]:.2f}° 內撞到（手算 {want:.2f}°），體積 360 mm³")]
 
 
+def limits():
+    """極限：「正常」走得完整圈；「有擋塊」要找出滑塊碰到擋塊的角度。"""
+    ok, _ = run("limits", EX / "mechanism.toml", "--setup", "正常")
+    code, text = run("limits", EX / "mechanism.toml", "--setup", "有擋塊", "--at", "crank=180")
+    got = [float(re.search(rf"曲柄 {d}：([\d.]+)° 碰到 Stop × Slider", text)[1]) for d in ("往下", "往上")] if "碰到 Stop" in text else [0, 0]
+    x = 113 + 1 / (7.5 * 24)
+    want = degrees(acos((x * x + R * R - L * L) / (2 * x * R)))
+    return [("物理極限", ok == 0 and code == 2 and max(abs(got[0] - want), abs(360 - got[1] - want)) < 0.05,
+             f"「正常」沒有東西擋；「有擋塊」曲柄只能在 {got[0]:.2f}～{got[1]:.2f}° 之間（手算 {want:.2f}～{360 - want:.2f}°），設定太寬有抓到")]
+
+
 def animate():
     out = OUT / "turn.step"
     code, text = run("animate", EX / "mechanism.toml", "--setup", "正常", "--out", out)
@@ -101,7 +113,7 @@ def calc():
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(3) as ex:                    # 先跑計算，再開瀏覽器，各自不搶顯示晶片
-        rows = [r for f in [ex.submit(g) for g in (clearance, animate, positions)] for r in f.result()] + physics()
+        rows = [r for f in [ex.submit(g) for g in (clearance, limits, animate, positions)] for r in f.result()] + physics()
         rows += [r for f in [ex.submit(g) for g in (view, calc)] for r in f.result()]
     for n, good, d in rows:
         print(f"[{'通過' if good else '不通過'}] {n}：{d}")

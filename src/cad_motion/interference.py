@@ -34,8 +34,8 @@ WORKERS = max(1, min(6, (os.cpu_count() or 2) // 2))
 class Route:
     """一段動作在一個組態下的姿勢。s＝步驟編號＋該步驟內的比例。"""
 
-    def __init__(self, cfg: Config, setup: str | None, steps: list[dict]):
-        self.mech = Mechanism(cfg, setup)
+    def __init__(self, cfg: Config, setup: str | None, steps: list[dict], limits: bool = True):
+        self.mech = Mechanism(cfg, setup, limits)
         self.points, now = [], self.mech.drive_values()
         for st in steps:
             for k, v in st.items():
@@ -303,11 +303,12 @@ def _spread(run, n):
 
 
 def check(cfg: Config, setup: str, steps: list[dict], motion="", device="auto", bodies=None, exact=None,
-          log=lambda s: None) -> Result:
+          log=lambda s: None, limits=True) -> Result:
+    """limits=False：故意走過極限，看會撞到什麼。"""
     if exact is None:
         bodies = bodies if bodies is not None else load_bodies(cfg, cfg.setups[setup].omit if setup in cfg.setups else ())
         with Exact(bodies) as exact:
-            return check(cfg, setup, steps, motion, device, bodies, exact, log)
+            return check(cfg, setup, steps, motion, device, bodies, exact, log, limits)
     from . import sweep
 
     t0, sec = time.time(), {}
@@ -317,7 +318,7 @@ def check(cfg: Config, setup: str, steps: list[dict], motion="", device="auto", 
         t0 = time.time()
 
     device = sweep.pick_device(device)
-    route = Route(cfg, setup, steps)
+    route = Route(cfg, setup, steps, limits)
     if not bodies:
         raise ConfigError("沒有任何零件寫 source，無法檢查干涉")
     near = cfg.clearance.near
