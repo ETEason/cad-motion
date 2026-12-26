@@ -237,7 +237,7 @@ class Calc:
             raise CalcError("compute 沒有回傳：" + "、".join(miss))
         if bad := [k for k in self.outputs if not _num(r[k])]:
             raise CalcError("不是有限的數字：" + "、".join(f"{k}＝{r[k]!r}" for k in bad))
-        return {**r, **{k: float(r[k]) for k in self.outputs}}
+        return {**r, **{k: float(r[k]) if abs(r[k]) > 1e-9 else 0.0 for k in self.outputs}}       # 很小的誤差不要顯示成 -0.0
 
     def shapes(self, values, result) -> list:
         if not self.scene_fn:
