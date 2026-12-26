@@ -184,8 +184,8 @@ class Page:
         self.c, self.server, self.dark = c, server, False
         self.events: queue.Queue = queue.Queue()          # 介面執行緒只排事件，計算都在主迴圈
         self.base = c.run(c.defaults)
-        self.start = {**c.defaults, **(values or {})}
-        self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items()}
+        self.start = c.resolve({**c.defaults, **(values or {})})
+        self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items() if not i.switch}
         self.nodes, self.seen, self.note = [], None, ""
         self.good, self.stop = dict(self.start), ""       # 上一組實體做得到的輸入；停在極限的原因
         self.ends, self.done, self.job = {}, {}, None     # 每支滑桿目前的 (下限, 上限, 原因, 原因)、是用哪組數字算的、正在算的
@@ -214,8 +214,11 @@ class Page:
         for k, i in self.c.inputs.items():
             groups.setdefault(i.group, []).append((k, i))
         for name, items in groups.items():
-            with g.add_folder(name):
+            with g.add_folder(name, expand_by_default=not all(i.settled for _, i in items)):
                 for k, i in items:
+                    if i.switch:
+                        self.sliders[k] = g.add_checkbox(i.label, bool(self.start[k]), hint=i.note or None)
+                        continue
                     self.sliders[k] = g.add_slider(f"{i.label}（{i.unit}）" if i.unit else i.label, float(i.lo), float(i.hi), float(i.tick), float(self.start[k]),
                                                    hint=f"預設 {i.value:g}" + (f"。{i.note}" if i.note else ""))
         g.add_button("全部回到預設值").on_click(put("values", self.c.defaults))
@@ -329,13 +332,22 @@ class Page:
             self.file_note.content = f"⚠ {e}".replace("\n", "\n\n")
 
     def values(self):
-        return {k: float(np.clip(s.value, self.c.inputs[k].lo, self.c.inputs[k].hi)) for k, s in self.sliders.items()}
+        return self.c.resolve({k: float(np.clip(s.value, self.c.inputs[k].lo, self.c.inputs[k].hi)) for k, s in self.sliders.items()})
+
+    def _put(self, k, v):
+        s = self.sliders[k]
+        if self.c.inputs[k].switch:
+            v = bool(v)
+        else:
+            self._span(s, min(s.min, v), max(s.max, v))
+            v = float(v)
+        if s.value != v:
+            s.value = v
 
     def _set(self, values):
         with self.server.atomic():
-            for k, s in self.sliders.items():
-                self._span(s, min(s.min, values[k]), max(s.max, values[k]))
-                s.value = float(values[k])
+            for k in self.sliders:
+                self._put(k, values[k])
         self.good, self.stop, self.asked = dict(values), "", None
 
     # ---- 更新 ----
@@ -343,6 +355,8 @@ class Page:
         while not self.events.empty():
             self.handle(*self.events.get_nowait())
         v = self._limit(self.values())
+        for k in self.c.tied(v):                          # 不顯示，但值要跟著，開關打開時才會停在當下的值
+            self._put(k, v[k])
         state = (tuple(v.values()), self.use_cad.value, tuple(b.value for b in self.picks.values()))
         if state != self.seen:
             self.seen = state
@@ -355,6 +369,10 @@ class Page:
         c, on = self.chart, self.use_chart.value
         if self.panel.visible != on:
             self.panel.visible = on
+        if on and c.x in self.c.tied(v):
+            i = self.c.inputs[c.x]
+            c.text.content, c.now = f"「{i.label}」要先勾「{self.c.inputs[i.until].label}」才能調", None
+            return
         if not on or self.done.get(c.x) != self._others(c.x, v):      # 等橫軸的兩端算好
             return
         c.want(v)
@@ -368,15 +386,21 @@ class Page:
         if (s.min, s.max) != (lo, hi):
             s.min, s.max = float(lo), float(hi)
 
-    @staticmethod
-    def _others(k, v):
-        return tuple(u for n, u in v.items() if n != k)
+    def _others(self, k, v):
+        tied = self.c.tied(v)
+        return tuple(None if n in tied else u for n, u in v.items() if n != k)
 
     def _bounds(self, v, until=math.inf):
         """滑桿兩端設成目前走得到的範圍。自己那支的兩端只跟其他輸入有關，所以拖的時候不會變。"""
+        tied = self.c.tied(v)
+        for k in tied:
+            self.done.pop(k, None)
+            self.ends.pop(k, None)
+            if self.sliders[k].visible:
+                self.sliders[k].visible = False
         while time.perf_counter() < until:
             if not self.job:
-                k = next((k for k in self.turn if self.done.get(k) != self._others(k, v)), None)
+                k = next((k for k in self.turn if k not in tied and self.done.get(k) != self._others(k, v)), None)
                 if k is None:
                     return
                 self.turn.remove(k)
@@ -386,12 +410,19 @@ class Page:
             try:
                 next(gen)
             except StopIteration as e:
-                self.job, self.done[k], self.ends[k] = None, key, e.value
-                self._show_ends(k, v[k])
+                self.job = None
+                if k not in tied:
+                    self.done[k], self.ends[k] = key, e.value
+                    self._show_ends(k, v[k])
 
     def _show_ends(self, k, now):
         (lo, hi, a, b), s, i = self.ends[k], self.sliders[k], self.c.inputs[k]
         lo, hi = min(lo, now), max(hi, now)
+        if i.switch:                                      # 開關不能切換時變灰，但仍看得到是開還是關
+            if s.disabled != (hi == lo):
+                s.disabled = hi == lo
+            self._say()
+            return
         if hi > lo:
             self._span(s, lo, hi)
         if s.visible != (hi > lo):                        # 完全不能動的不顯示，下面會說明
@@ -409,7 +440,7 @@ class Page:
         text = f"⛔ **到物理極限了，實體過不去**：{self.stop}\n\n" if self.stop else ""
         text += "✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items())
         at = [f"{name(k)} {side} {end:g} {self.c.inputs[k].unit}（{w}）" for k, (lo, hi, a, b) in self.ends.items() if hi > lo
-              for side, end, w in (("最少", lo, a), ("最多", hi, b)) if w and abs(self.good[k] - end) < 1e-9]
+              for side, end, w in (("最少", lo, a), ("最多", hi, b)) if w and not self.c.inputs[k].switch and abs(self.good[k] - end) < 1e-9]
         if at and not self.stop:
             text += "\n\n頂著極限：" + "；".join(at)
         if stuck := [f"{name(k)}（{'；'.join(dict.fromkeys(w for w in (a, b) if w))}）" for k, (lo, hi, a, b) in self.ends.items() if not hi > lo]:
@@ -428,18 +459,20 @@ class Page:
                 self._set(self.good)
                 self.stop = stop
             return self.good
-        moved = [k for k in v if v[k] != self.good[k]]
+        tied = self.c.tied(v)
+        moved = [k for k in v if v[k] != self.good[k] and k not in tied]
         if len(moved) == 1 and self.done.get(k := moved[0]) == self._others(k, v) and self.ends[k][0] <= v[k] <= self.ends[k][1]:
             self.good, self.stop = dict(v), ""            # 在已經算好的範圍內
             return v
         to, why = self.c.reach(self.good, v)
         if why:
             for k, i in self.c.inputs.items():         # 往做得到的那一側取整到滑桿的刻度
-                if v[k] != self.good[k]:
+                if k in moved:
                     n = (to[k] - i.lo) / i.tick
                     to[k] = i.lo + i.tick * (math.floor(n + 1e-6) if v[k] > self.good[k] else math.ceil(n - 1e-6))
                     if (to[k] - self.good[k]) * (v[k] - self.good[k]) < 0:
                         to[k] = self.good[k]
+            to = self.c.resolve(to)
             if self.c.stopped(to):
                 to = self.good
             self.asked = dict(v), time.perf_counter()

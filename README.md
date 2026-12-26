@@ -28,7 +28,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.1.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.2.zip" cad-motion --help
 ```
 
 **下載原始碼**：

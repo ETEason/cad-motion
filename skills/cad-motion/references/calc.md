@@ -10,6 +10,9 @@ INPUTS = {                                                                # 名�
     "load": Input("載重", 10, 0, 50, "N", step=1, group="輸入", note="出處，滑鼠停在滑桿上會顯示"),   # 標籤, 預設, 下限, 上限, 單位
     "arm": Input("力臂", 100, 50, 200, "mm"),
 }
+# 開關：Input("底座固定", 0, 0, 1, switch=True)，畫面上是勾選框，compute 裡 p.名稱 是 0 或 1
+# 跟著走：Input("底座照幾度裝", 34, 0, 43, "度", follow="angle", until="fixed")，平常等於 angle、不顯示；打開 fixed 後停在當下的值，可以自己調
+# 已定案：settled=True，整組都定案時那一組預設收起來
 OUTPUTS = {"moment": Output("力矩", "N·mm", lo=0, hi=4000, digits=1, group="結果", note="超出時顯示的原因", key=True),   # lo、hi＝合格範圍，超出只標 ⚠；key＝重點
            "reach": Output("伸出", "mm", hi=180, note="碰到牆", stop=True)}          # stop=True：物理極限，實體過不去，滑桿只到那裡
 PLOTS = [Plot("力矩", "load", ["moment"])]                                # 可省略。標題、x＝輸入、y＝輸出（同單位）；排在圖表選單最前面

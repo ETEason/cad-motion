@@ -47,9 +47,15 @@ class Input:
     step: float | None = None               # 省略＝範圍的 1/100 左右
     group: str = "輸入"
     note: str = ""                          # 出處，滑鼠停在滑桿上會顯示
+    switch: bool = False                    # 開關（勾選）：值是 0 或 1，lo、hi 寫 0、1
+    follow: str = ""                        # 跟著另一個輸入走、不顯示，直到 until 那個開關打開；打開的當下停在那時的值
+    until: str = ""
+    settled: bool = False                   # 已定案、平常不會動：整組都是時，那一組預設收起來
 
     @property
     def tick(self) -> float:
+        if self.switch:
+            return 1.0
         if self.step:
             return self.step
         raw = (self.hi - self.lo) / 100
@@ -202,7 +208,16 @@ class Calc:
 
     @property
     def defaults(self) -> dict[str, float]:
-        return {k: float(i.value) for k, i in self.inputs.items()}
+        return self.resolve({k: float(i.value) for k, i in self.inputs.items()})
+
+    def tied(self, values) -> set[str]:
+        """目前跟著別的輸入走的（follow）。"""
+        return {k for k, i in self.inputs.items() if i.follow and not values[i.until]}
+
+    def resolve(self, values) -> dict[str, float]:
+        """跟著走的輸入換成它跟的那個值。"""
+        tied = self.tied(values)
+        return {k: values[self.inputs[k].follow] if k in tied else v for k, v in values.items()} if tied else dict(values)
 
     def _call(self, fn, *a):
         try:
@@ -215,7 +230,7 @@ class Calc:
 
     def run(self, values: dict[str, float]) -> dict:
         """compute 的完整結果；OUTPUTS 的每一項都是有限的數字，否則 CalcError。"""
-        r = self._call(self.fn, SimpleNamespace(**values))
+        r = self._call(self.fn, SimpleNamespace(**self.resolve(values)))
         if not isinstance(r, dict):
             raise CalcError("compute 要回傳 dict")
         if miss := [k for k in self.outputs if k not in r]:
@@ -227,7 +242,7 @@ class Calc:
     def shapes(self, values, result) -> list:
         if not self.scene_fn:
             return []
-        out = list(self._call(self.scene_fn, SimpleNamespace(**values), SimpleNamespace(**result)))
+        out = list(self._call(self.scene_fn, SimpleNamespace(**self.resolve(values)), SimpleNamespace(**result)))
         if bad := [s for s in out if not isinstance(s, SHAPES)]:
             raise CalcError(f"scene 只能回傳 Box、Rod、Line、Sheet、Ball、Label、Part，不能是 {type(bad[0]).__name__}")
         used = [s.name for s in out if isinstance(s, Part)]
@@ -277,7 +292,7 @@ class Calc:
 
     def reach(self, now: dict, want: dict):
         """從做得到的 now 往 want 走，碰到極限就停。回傳 (停在哪, 原因)；走得到時原因是空字串。"""
-        at = lambda u: {k: now[k] + (want[k] - now[k]) * u for k in want}
+        at = lambda u: self.resolve({k: (want[k] if u > 0 else now[k]) if self.inputs[k].switch else now[k] + (want[k] - now[k]) * u for k in want})
         n = max(1, *(math.ceil(abs(want[k] - now[k]) / self.inputs[k].tick - 1e-9) for k in want))
         n, last = min(n, 200), 0.0
         for i in range(1, n + 1):
@@ -338,6 +353,7 @@ class Calc:
 
     # ---- 參數 JSON ----
     def params(self, values) -> dict:
+        values = self.resolve(values)
         r = self.run(values)
         bad = self.problems(r)
         return {
@@ -395,7 +411,7 @@ class Calc:
                 out[k] = float(v)
         if bad:
             raise ConfigError(f"{origin} 有 {len(bad)} 個錯誤：\n  " + "\n  ".join(bad))
-        return {**self.defaults, **out}
+        return self.resolve({**self.defaults, **out})
 
 
 def _problems(m) -> list[str]:
@@ -423,6 +439,14 @@ def _problems(m) -> list[str]:
             out.append(f"INPUTS.{k}：預設值 {i.value:g} 不在 {i.lo:g}～{i.hi:g}")
         if i.step is not None and not (_num(i.step) and i.step > 0):
             out.append(f"INPUTS.{k}：step 要大於 0")
+        if i.switch and ((i.lo, i.hi) != (0, 1) or i.value not in (0, 1)):
+            out.append(f"INPUTS.{k}：switch=True 時，下限、上限要寫 0、1，預設值是 0 或 1")
+        if bool(i.follow) != bool(i.until):
+            out.append(f"INPUTS.{k}：follow 和 until 要一起寫")
+        elif i.follow and (i.follow not in I or i.follow == k or I[i.follow].switch or I[i.follow].follow):
+            out.append(f"INPUTS.{k}：follow＝{i.follow!r} 要是另一支一般的滑桿")
+        elif i.follow and not (i.until in I and I[i.until].switch):
+            out.append(f"INPUTS.{k}：until＝{i.until!r} 要是一個 switch=True 的輸入")
     for k, o in O.items():
         if o.lo is not None and o.hi is not None and o.lo > o.hi:
             out.append(f"OUTPUTS.{k}：lo 大於 hi")
@@ -489,6 +513,7 @@ def load_calc(path: str | Path) -> Calc:
 
 def table(c: Calc, values) -> str:
     """命令列用的文字表。"""
+    values = c.resolve(values)
     r = c.run(values)
     bad = c.problems(r)
     rows = [f"{i.label}\t{values[k]:g} {i.unit}" for k, i in c.inputs.items()] + ["----"]

@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.1.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.2.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -90,6 +90,8 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 - 實體做不到的（行程到底、撞到、夾不住、對不到焦）在 `Output` 寫 `stop=True`，滑桿兩端會自動縮到做得到的範圍，算不出來的數字也拉不到；只是不理想的留給 ⚠。
 - 重點寫 `key=True`（5～8 項），打開頁面只看到這些；用使用者習慣的單位（例如螢幕寫吋），不要把算得出來的都攤開。
 - 使用者實際會動手調的（高度、距離、角度）都要有滑桿，不要只當成算出來的結果；公式會自動對準的，就做成「相對自動位置的微調」，預設 0。調完要照著裝的數字（離地高度、尺標）列為重點。
+- 分清楚階段：還在設計的尺寸放前面；已經下單或印好的寫 `settled=True` 收起來，把位置留給安裝和使用時會調的。
+- 滑桿停在某處，要先確認是真的零件擋住，還是公式的假設擋住（例如「距離一定不變」）；是假設就改公式，不要當成物理極限。
 - 公式要寫出處，並和原始碼或實測比對過才交給使用者。
 - 3D 可以放正式 CAD 模型（`PARTS`、`Part`）。CAD 形狀不會跟著尺寸滑桿變，改到尺寸時用 `why` 說明並畫簡化外形。
 - 只讀專案，不改原始碼；匯出的 JSON 要不要套回模型，由使用者決定。計算檔會被執行，只開自己信任的。

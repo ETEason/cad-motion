@@ -233,3 +233,56 @@ def test_pose_finishes_after_switching_setup(server):
     for _ in range(300):
         app.tick(0.02)
     assert app.mech.setup_name == "自由" and app.mech.drive_values()["bolt"] == pytest.approx(20) and "已換到" in app.status
+
+
+FIX = ('"c": Input("邊 c", 5, 1, 10, "mm", note="斜邊")', '"c": Input("邊 c", 5, 1, 10, "mm", note="斜邊"), "hold": Input("固定", 0, 0, 1, switch=True), "d": Input("邊 d", 5, 1, 10, "mm", follow="c", until="hold")')
+SUM = ('"round": p.a + p.b + p.c,', '"round": p.a + p.b + p.d,')
+
+
+def test_switch_and_following_input(make, server):
+    """邊 d 平常跟著邊 c、不顯示；打開「固定」後停在當下的值，可以自己調。"""
+    from cad_motion.calc_page import Page
+
+    c = load_calc(make(GOOD, FIX, SUM, *STOP))
+    assert c.run({**c.defaults, "c": 5.2})["round"] == pytest.approx(12.2) and c.run({**c.defaults, "c": 5.2, "hold": 1})["round"] == 12
+    assert c.params({**c.defaults, "c": 5.2})["inputs"]["d"]["value"] == 5.2
+    p = Page(c, server)
+
+    def settle():
+        for _ in range(500):
+            p.tick()
+            if not p.job and all(p.done.get(k) == p._others(k, p.good) for k in c.inputs if k not in c.tied(p.good)):
+                return
+        raise AssertionError("兩端一直沒算完")
+    settle()
+    assert not p.sliders["d"].visible and "邊 d" not in p.status.content and "固定" not in p.by_label
+    p.sliders["c"].value = 4.5
+    settle()
+    p.sliders["hold"].value = True
+    settle()
+    assert p.sliders["d"].visible and p.good["d"] == 4.5
+    p.sliders["c"].value = 4.0
+    settle()
+    assert p.good["d"] == 4.5 and p.result["round"] == 11.5
+    p.sliders["hold"].value = False
+    settle()
+    assert not p.sliders["d"].visible and p.good["d"] == 4.0
+
+
+def test_switch_that_cannot_be_turned_is_greyed(make, server):
+    from cad_motion.calc_page import Page
+
+    hit = ('"round": p.a + p.b + p.c,', '"round": 99 if p.hold else 12,')
+    c = load_calc(make(GOOD, FIX, hit, ('Output("周長", "mm")', 'Output("周長", "mm", hi=50, note="碰到牆", stop=True)')))
+    assert c.reach(c.defaults, {**c.defaults, "hold": 1})[0]["hold"] == 0
+    p = Page(c, server)
+    p.tick()
+    assert p.sliders["hold"].disabled and "現在不能動：固定（周長 要 ≤ 50（碰到牆））" in p.status.content
+
+
+@pytest.mark.parametrize("swap, message", [(("0, 0, 1, switch=True", "0, 0, 5, switch=True"), "下限、上限要寫 0、1"), (('until="hold"', 'until="a"'), "switch=True 的輸入"), (('follow="c", ', ""), "一起寫")])
+def test_switch_errors(make, swap, message):
+    from cad_motion.config import ConfigError
+
+    with pytest.raises(ConfigError, match=message):
+        load_calc(make(GOOD, FIX, swap))
