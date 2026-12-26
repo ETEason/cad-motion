@@ -9,12 +9,12 @@ import time
 import numpy as np
 from viser import uplot
 
-from .calc import Ball, Box, Calc, CalcError, Label, Line, Part, Rod, Sheet, simple
+from .calc import Ball, Box, Calc, CalcError, Label, Line, Part, Plot, Rod, Sheet, simple
 from .config import ConfigError
-from .viewer import BACKGROUNDS, HOST, _rgb, start_server
+from .viewer import BACKGROUNDS, HOST, TYPING, _rgb, start_server
 
 SWEEP_BUDGET = 0.012                      # 每輪最多花幾秒算圖表，滑桿才不會卡
-SAME = "照設定"
+SAME = "自動"
 INK = ("#2F6FDE", "#E07A2F", "#2FA36B", "#9B59B6")
 LIMIT = "#D64550"
 
@@ -68,20 +68,34 @@ def extent(shapes):
 
 
 class Chart:
-    """一張圖：曲線、合格界線（虛線）、目前位置（圓點）。"""
+    """一張圖：拉一支滑桿時，一個數值怎麼變。只畫目前做得到的範圍；虛線＝合格界線，圓點＝現在。"""
 
-    def __init__(self, page, plot):
-        self.page, self.plot, self.c = page, plot, page.c
-        self.key = self.job = self.shown = None
+    def __init__(self, page):
+        self.page, self.c = page, page.c
+        c, g = self.c, page.server.gui
+        x0 = c.plots[0].x if c.plots else next(iter(c.inputs))
+        alone = {p.y[0] for p in c.plots if len(p.y) == 1}
+        self.plots = {p.title: p for p in c.plots}                             # 專案選的在前面，其他輸出也都能看
+        self.plots.update({o.label: Plot(o.label, x0, [k]) for k, o in c.outputs.items() if k not in alone and o.label not in self.plots})
+        self.key = self.job = self.span = self.now = None
         self.xs, self.ys = [], []
-        self.lims = [(y, side, v) for y in plot.y for side, v in (("下限", self.c.outputs[y].lo), ("上限", self.c.outputs[y].hi)) if v is not None]
-        self.gui = page.server.gui.add_uplot(self._data(None), self._series(), title=plot.title, scales=self.scales((0, 1)),
-                                             axes=self.axes(False), legend=uplot.Legend(show=True), aspect=1.75)
+        self.pick = g.add_dropdown("看哪個數值", list(self.plots))
+        self.axis = g.add_dropdown("拉哪支滑桿", [SAME, *page.by_label], initial_value=SAME)
+        self.gui = g.add_uplot(self._data(None), self._series(), title="", scales=self.scales((0, 1)), axes=self.axes(False), legend=uplot.Legend(show=False), aspect=1.4)
+        self.text = g.add_markdown("")
+
+    @property
+    def plot(self):
+        return self.plots[self.pick.value]
 
     @property
     def x(self):
-        v = self.page.axis.value
+        v = self.axis.value
         return self.plot.x if v == SAME else self.page.by_label[v]
+
+    @property
+    def lims(self):
+        return [v for y in self.plot.y for v in (self.c.outputs[y].lo, self.c.outputs[y].hi) if v is not None]
 
     def axes(self, dark):
         ink, grid = ("#D5DAE1", "#4A505A") if dark else ("#333A44", "#DDE1E7")
@@ -95,15 +109,16 @@ class Chart:
         return {"x": uplot.Scale(time=False), "y": uplot.Scale(range=tuple(map(float, y)))}      # 資料有空格（NaN）時 uPlot 算不出範圍，自己給
 
     def _series(self):
+        ink = lambda k: INK[k % len(INK)]
         out = [uplot.Series(label=self.c.inputs[self.x].label)]
-        out += [uplot.Series(label=self.c.outputs[y].label, stroke=INK[k % 4], width=2, pxAlign=0) for k, y in enumerate(self.plot.y)]
-        out += [uplot.Series(label=self.c.outputs[y].label + side, stroke=LIMIT, width=1, dash=(6, 5)) for y, side, _ in self.lims]
-        out += [uplot.Series(label="目前" if len(self.plot.y) == 1 else f"目前 {self.c.outputs[y].label}", stroke=INK[k % 4], width=0,
-                             points=uplot.Series_Points(show=True, size=11, fill=INK[k % 4], stroke="#FFFFFF", width=2)) for k, y in enumerate(self.plot.y)]
+        out += [uplot.Series(label=self.c.outputs[y].label, stroke=ink(k), width=2, pxAlign=0) for k, y in enumerate(self.plot.y)]
+        out += [uplot.Series(label="界線", stroke=LIMIT, width=1, dash=(6, 5)) for _ in self.lims]
+        out += [uplot.Series(label="現在", stroke=ink(k), width=0, points=uplot.Series_Points(show=True, size=11, fill=ink(k), stroke="#FFFFFF", width=2)) for k in range(len(self.plot.y))]
         return tuple(out)
 
     def _data(self, now):
         """now＝(x 值, 結果)。目前位置插進曲線裡，圓點才會落在線上。"""
+        n = len(self.plot.y)
         xs, ys = list(self.xs), [list(r) for r in self.ys]
         if now:
             k = int(np.searchsorted(xs, now[0]))
@@ -112,14 +127,13 @@ class Chart:
             xs.insert(k, now[0])
             ys.insert(k, [now[1][y] for y in self.plot.y])
         if not xs:
-            xs, ys = [0.0, 1.0], [[np.nan] * len(self.plot.y)] * 2
+            xs, ys = [0.0, 1.0], [[np.nan] * n] * 2
         Y = np.array(ys, float)
         fin = Y[np.isfinite(Y)]
         lo, hi = (fin.min(), fin.max()) if len(fin) else (0, 0)
         pad = 0.6 * max(hi - lo, 1e-9)
-        rows = [np.array(xs), *Y.T]
-        near = [v if lo - pad <= v <= hi + pad else np.nan for _, _, v in self.lims]      # 離太遠的界線不畫，免得曲線被壓扁
-        rows += [np.full(len(xs), v) for v in near]
+        near = [v if lo - pad <= v <= hi + pad else np.nan for v in self.lims]      # 離太遠的界線不畫，免得曲線被壓扁
+        rows = [np.array(xs), *Y.T, *(np.full(len(xs), v) for v in near)]
         lo, hi = np.nanmin([lo, *near]), np.nanmax([hi, *near])
         gap = 0.08 * (hi - lo) or max(abs(hi) * 0.01, 1.0)
         self.span = lo - gap, hi + gap
@@ -128,12 +142,17 @@ class Chart:
         return tuple(r.astype(np.float64) for r in rows)
 
     def want(self, values):
-        """其他輸入有變才要重算曲線；只動橫軸那支滑桿時，曲線不變。"""
-        key = (self.x, tuple(v for k, v in values.items() if k != self.x))
+        """看的東西、其他輸入或做得到的範圍有變才要重算曲線；只動橫軸那支滑桿時，曲線不變。"""
+        x = self.x
+        lo, hi = self.page.ends[x][:2]
+        span = (lo, hi) if hi > lo else None
+        key = (self.pick.value, x, span, self.page._others(x, values))
         if key != self.key:
-            if self.key and self.key[0] != self.x:
-                self.gui.series, self.gui.axes = self._series(), self.axes(self.page.dark)
-            self.key, self.job = key, (self.c.sweep(self.x, dict(values)), [], [])
+            if self.key is None or self.key[:2] != key[:2]:
+                self.xs, self.ys = [], []
+                with self.page.server.atomic():
+                    self.gui.data, self.gui.series, self.gui.axes = self._data(None), self._series(), self.axes(self.page.dark)
+            self.key, self.job = key, (self.c.sweep(x, dict(values), span=span), [], [])
 
     def work(self, until) -> bool:
         """算到時間用完；整條算好才換上去。"""
@@ -149,9 +168,15 @@ class Chart:
     def show(self, values, result):
         data = self._data((values[self.x], result) if result else None)
         with self.page.server.atomic():
-            if self.span != self.shown:
-                self.shown, self.gui.scales = self.span, self.scales(self.span)
-            self.gui.data = data
+            self.gui.scales, self.gui.data = self.scales(self.span), data
+        i, rows = self.c.inputs[self.x], []
+        for k, y in enumerate(self.plot.y):
+            o, col = self.c.outputs[y], np.array([r[k] for r in self.ys], float)
+            if result and np.isfinite(col).any():
+                rows.append(f"**{o.label}**：現在 {result[y]:.{o.digits}f}；{i.label} 從 {self.xs[0]:g} 拉到 {self.xs[-1]:g} {i.unit}時，在 {np.nanmin(col):.{o.digits}f}～{np.nanmax(col):.{o.digits}f} {o.unit} 之間")
+        text = "\n\n".join([*rows, "圓點是現在，虛線是合格界線，只畫做得到的範圍。"])
+        if text != self.text.content:
+            self.text.content = text
 
 
 class Page:
@@ -162,7 +187,10 @@ class Page:
         self.start = {**c.defaults, **(values or {})}
         self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items()}
         self.nodes, self.seen, self.note = [], None, ""
-        self.good, self.stop = dict(c.defaults), ""       # 上一組實體做得到的輸入；停在極限的原因
+        self.good, self.stop = dict(self.start), ""       # 上一組實體做得到的輸入；停在極限的原因
+        self.ends, self.done, self.job = {}, {}, None     # 每支滑桿目前的 (下限, 上限, 原因, 原因)、是用哪組數字算的、正在算的
+        self.asked = None                                 # 超過極限的輸入和時間；停止打字後才把滑桿改回來
+        self.turn = list(c.inputs)                        # 輪流算，拖滑桿時每一支都輪得到
         if t := c.blocked(c.run(self.start)):
             raise ConfigError(f"這組數字實體做不到：{t}")
         self.cad = {}
@@ -173,6 +201,7 @@ class Page:
                 self.note = f"沒有載入正式 CAD 模型，用簡化外形：{e}"
                 print(self.note, flush=True)
         self._build()
+        self._bounds(self.start)                          # 先算好再顯示，不會出現拉不到的範圍
         self._background(_rgb(BACKGROUNDS["淺灰"]))
         self._camera()
         self._add_cad()
@@ -194,7 +223,12 @@ class Page:
         self.cad_note = g.add_markdown(f"ⓘ {self.note}".replace("\n", "\n\n") if self.note else "")
         self.status = g.add_markdown("")
         self.text = g.add_markdown("")
-        with g.add_folder("參數檔"):
+        keys = [k for k, o in self.c.outputs.items() if o.key]
+        with g.add_folder("要顯示哪些參數", expand_by_default=False):
+            b = g.add_button_group("一次選", ["重點", "全部"] if keys else ["全部", "都不選"])
+            b.on_click(lambda e: self.events.put(("pick", {"重點": keys, "全部": list(self.c.outputs), "都不選": []}[e.target.value])))
+            self.picks = {k: g.add_checkbox(o.label, not keys or o.key, hint=o.group) for k, o in self.c.outputs.items()}
+        with g.add_folder("參數檔", expand_by_default=False):
             g.add_button("匯出 JSON（存在專案的 out/）").on_click(put("save", None))
             g.add_button("下載 JSON 到瀏覽器").on_click(lambda e: self.events.put(("download", e.client)))
             up = g.add_upload_button("載入 JSON", mime_type="application/json")
@@ -203,22 +237,19 @@ class Page:
         with g.add_folder("畫面", expand_by_default=False):
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", _rgb(BACKGROUNDS[e.target.value]))))
-        self.charts = []
-        if self.c.plots:
-            panel = g.add_panel()
-            with panel.add_tab("圖表"):
-                self.axis = g.add_dropdown("橫軸", [SAME, *self.by_label], initial_value=SAME)
-                self.charts = [Chart(self, p) for p in self.c.plots]
-            panel.dock_left()
-            panel.set_width(360)
+        self.use_chart = g.add_checkbox("圖表", False, hint="拉一支滑桿時，一個數值怎麼變、離界線多遠")
+        self.panel = g.add_panel(visible=False)
+        with self.panel.add_tab("圖表"):
+            self.chart = Chart(self)
+        self.panel.dock_left()
+        self.panel.set_width(360)
 
     def _background(self, rgb):
         rgb = np.array(rgb, np.uint8)
         self.dark = bool(rgb @ [0.299, 0.587, 0.114] < 110)
         self.server.scene.set_background_image(np.broadcast_to(rgb, (4, 4, 3)).copy(), format="png")
         self.server.gui.configure_theme(control_width="medium", dark_mode=self.dark)
-        for c in self.charts:
-            c.gui.axes = c.axes(self.dark)
+        self.chart.gui.axes = self.chart.axes(self.dark)
 
     def _add_cad(self):
         """每個 Part 一個座標框，裡面依顏色各一個網格；之後只移動座標框，不重送網格。"""
@@ -278,6 +309,9 @@ class Page:
         try:
             if kind == "values":
                 self._set(arg)
+            elif kind == "pick":
+                for k, b in self.picks.items():
+                    b.value = k in arg
             elif kind == "background":
                 self._background(arg)
             elif kind == "save":
@@ -300,30 +334,103 @@ class Page:
     def _set(self, values):
         with self.server.atomic():
             for k, s in self.sliders.items():
+                self._span(s, min(s.min, values[k]), max(s.max, values[k]))
                 s.value = float(values[k])
-        self.good, self.stop = dict(values), ""
+        self.good, self.stop, self.asked = dict(values), "", None
 
     # ---- 更新 ----
     def tick(self):
         while not self.events.empty():
             self.handle(*self.events.get_nowait())
         v = self._limit(self.values())
-        state = (tuple(v.values()), self.charts and self.axis.value, self.use_cad.value)
+        state = (tuple(v.values()), self.use_cad.value, tuple(b.value for b in self.picks.values()))
         if state != self.seen:
             self.seen = state
             self._update(v)
-            for c in self.charts:
-                c.want(v)
-                if not c.job:
-                    c.show(v, self.result)
-        until = time.perf_counter() + SWEEP_BUDGET
-        for c in self.charts:
-            if c.job and time.perf_counter() < until and c.work(until):
-                c.show(v, self.result)
+        self._bounds(v, time.perf_counter() + SWEEP_BUDGET)
+        self._chart(v)
+
+    def _chart(self, v):
+        """沒打開就不算。"""
+        c, on = self.chart, self.use_chart.value
+        if self.panel.visible != on:
+            self.panel.visible = on
+        if not on or self.done.get(c.x) != self._others(c.x, v):      # 等橫軸的兩端算好
+            return
+        c.want(v)
+        now = c.key, tuple(v.values())
+        if (c.work(time.perf_counter() + SWEEP_BUDGET) if c.job else now != c.now):
+            c.now = now
+            c.show(v, self.result)
+
+    @staticmethod
+    def _span(s, lo, hi):
+        if (s.min, s.max) != (lo, hi):
+            s.min, s.max = float(lo), float(hi)
+
+    @staticmethod
+    def _others(k, v):
+        return tuple(u for n, u in v.items() if n != k)
+
+    def _bounds(self, v, until=math.inf):
+        """滑桿兩端設成目前走得到的範圍。自己那支的兩端只跟其他輸入有關，所以拖的時候不會變。"""
+        while time.perf_counter() < until:
+            if not self.job:
+                k = next((k for k in self.turn if self.done.get(k) != self._others(k, v)), None)
+                if k is None:
+                    return
+                self.turn.remove(k)
+                self.turn.append(k)
+                self.job = k, self._others(k, v), self.c.travel(k, dict(v))
+            k, key, gen = self.job
+            try:
+                next(gen)
+            except StopIteration as e:
+                self.job, self.done[k], self.ends[k] = None, key, e.value
+                self._show_ends(k, v[k])
+
+    def _show_ends(self, k, now):
+        (lo, hi, a, b), s, i = self.ends[k], self.sliders[k], self.c.inputs[k]
+        lo, hi = min(lo, now), max(hi, now)
+        if hi > lo:
+            self._span(s, lo, hi)
+        if s.visible != (hi > lo):                        # 完全不能動的不顯示，下面會說明
+            s.visible = hi > lo
+        hint = f"預設 {i.value:g}" + (f"。{i.note}" if i.note else "") + "".join(f"。{t} {u:g}：{w}" for t, u, w in (("目前下限", lo, a), ("目前上限", hi, b)) if w)
+        if s.hint != hint:
+            s.hint = hint
+        self._say()
+
+    def _say(self):
+        """合格與否、頂著什麼極限、哪些不能動。"""
+        if not getattr(self, "result", None):
+            return
+        bad, name = self.c.problems(self.result), lambda k: self.c.inputs[k].label
+        text = f"⛔ **到物理極限了，實體過不去**：{self.stop}\n\n" if self.stop else ""
+        text += "✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items())
+        at = [f"{name(k)} {side} {end:g} {self.c.inputs[k].unit}（{w}）" for k, (lo, hi, a, b) in self.ends.items() if hi > lo
+              for side, end, w in (("最少", lo, a), ("最多", hi, b)) if w and abs(self.good[k] - end) < 1e-9]
+        if at and not self.stop:
+            text += "\n\n頂著極限：" + "；".join(at)
+        if stuck := [f"{name(k)}（{'；'.join(dict.fromkeys(w for w in (a, b) if w))}）" for k, (lo, hi, a, b) in self.ends.items() if not hi > lo]:
+            text += "\n\n現在不能動：" + "；".join(stuck)
+        if text != self.status.content:
+            self.status.content = text
 
     def _limit(self, v):
-        """滑桿拉過物理極限時，停在極限前的最後一格。"""
+        """滑桿兩端還沒更新完，或在數字框打了超過的數字：停在極限前的最後一格。"""
         if v == self.good:
+            self.asked = None
+            return v
+        if self.asked and self.asked[0] == v:             # 已經算過停在哪
+            if time.perf_counter() - self.asked[1] > TYPING:
+                stop, self.asked = self.stop, None
+                self._set(self.good)
+                self.stop = stop
+            return self.good
+        moved = [k for k in v if v[k] != self.good[k]]
+        if len(moved) == 1 and self.done.get(k := moved[0]) == self._others(k, v) and self.ends[k][0] <= v[k] <= self.ends[k][1]:
+            self.good, self.stop = dict(v), ""            # 在已經算好的範圍內
             return v
         to, why = self.c.reach(self.good, v)
         if why:
@@ -333,9 +440,9 @@ class Page:
                     to[k] = i.lo + i.tick * (math.floor(n + 1e-6) if v[k] > self.good[k] else math.ceil(n - 1e-6))
                     if (to[k] - self.good[k]) * (v[k] - self.good[k]) < 0:
                         to[k] = self.good[k]
-            if self.c.blocked(self.c.run(to)):
+            if self.c.stopped(to):
                 to = self.good
-            self._set(to)
+            self.asked = dict(v), time.perf_counter()
             self.seen = None
         self.good, self.stop = dict(to), why
         return to
@@ -349,8 +456,7 @@ class Page:
             self.status.content = f"⚠ **這組數字算不出來**：{e}"
             return
         bad = self.c.problems(self.result)
-        stop = f"⛔ **到物理極限了，實體過不去**：{self.stop}\n\n" if self.stop else ""
-        self.status.content = stop + ("✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items()))
+        self._say()
         self.text.content = self._table(bad)
         with self.server.atomic():
             nodes = [draw(self.server.scene, f"/calc/{n}", s, self.unit) for n, s in enumerate(self._place(shapes))]
@@ -359,19 +465,22 @@ class Page:
             self.nodes = nodes
 
     def _table(self, bad):
-        out, group = ["| 項目 | 數值 | 和預設差 |\n|---|---|---|"], None
-        for k, o in self.c.outputs.items():
-            if o.group != group:
-                group = o.group
-                out.append(f"| **{group}** | | |")
+        """選了的參數；超出範圍的一定顯示。和預設不同時，後面註明差多少。"""
+        show = [k for k in self.c.outputs if self.picks[k].value or k in bad]
+        out, group = ["| 參數 | 數值 |\n|---|---|"], None
+        for k in show:
+            o = self.c.outputs[k]
+            if o.group != group and len(show) > 10:           # 項目少就不分組
+                out.append(f"| **{o.group}** | |")
+            group = o.group
             d = round(self.result[k] - self.base[k], o.digits)
-            out.append(f"| {'⚠ ' if k in bad else ''}{o.label} | {self.result[k]:.{o.digits}f} {o.unit} | {f'{d:+.{o.digits}f}' if d else '—'} |")
-        return "\n".join(out)
+            out.append(f"| {'⚠ ' if k in bad else ''}{o.label} | {self.result[k]:.{o.digits}f} {o.unit}{f'（{d:+.{o.digits}f}）' if d else ''} |")
+        return "\n".join(out) + ("\n\n括號是和預設值的差" if any("（+" in t or "（-" in t for t in out) else "") if show else ""
 
     def run(self):
         while True:
             self.tick()
-            time.sleep(0.004 if any(c.job for c in self.charts) else 0.015)
+            time.sleep(0.004 if self.job or self.chart.job else 0.015)
 
 
 def open_page(c: Calc, port: int, values=None):

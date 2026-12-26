@@ -1,6 +1,6 @@
 [project]
 name = "cad-motion"
-version = "0.2.0"
+version = "0.2.1"
 description = "機構模擬與計算工具：封閉連桿求解、全程干涉檢查、物理模擬、滑桿計算頁"
 readme = "README.md"
 license = "MIT"

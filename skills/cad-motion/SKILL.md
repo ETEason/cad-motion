@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.0.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.1.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -28,6 +28,23 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 | 調尺寸或位置，馬上看公式結果、合格範圍、圖表 | `calc.py` |
 
 不做：應力和變形、磁鐵、流體、軟材質、電子。
+
+## 整套流程
+
+工具是通用的：每個專案只寫設定檔（`mechanism.toml`、`calc.py`），不改工具、不替單一專案寫專用程式。前一步沒過，不要往下做。
+
+| 步驟 | 用什麼 | 過了才往下 |
+|---|---|---|
+| 1. 建模 | cad skill；每個實體要有名稱 | 尺寸核對過 |
+| 2. 寫機構設定 | `mechanism.toml`＋`check`、`solve` | 能求解，至少一項和手算或原始碼相同 |
+| 3. 定物理極限 | `limits` | 結束碼 0：允許的範圍裡沒有零件相碰 |
+| 4. 查整段動作 | `clearance`、`animate` | 沒有干涉，間隙夠 |
+| 5. 給使用者操作 | `view` | 滑桿兩端和原因看過一遍 |
+| 6. 調尺寸 | `calc` | 使用者決定數字 |
+| 7. 改回模型 | cad skill 改原始碼重建 | 重跑 2～4 |
+| 8. 出圖或列印 | 有裝的話用 engineering-drawing、dfam-check、gcode 等 skill | — |
+
+只需要其中幾步就只做那幾步。沒有封閉迴路或會動的零件時，跳過 2～5。
 
 ## 做一份機構設定
 
@@ -56,6 +73,8 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    ```bash
    cad-motion view mechanism.toml --port 8090      # http://127.0.0.1:8090
    ```
+   滑桿兩端會自動等於**目前**的物理極限，跟著其他滑桿即時變；現在不能動的滑桿不顯示，下面寫原因。
+   所以極限和 `stops`、`note` 的原因寫對，畫面就不會出現拉得到卻做不到的位置；不要另外寫死滑桿範圍。
 
 `check` 通過不代表設定正確。至少做一項獨立核對：手算、原始碼的公式，或把某個姿勢直接用 CAD 建出來比。
 
@@ -68,7 +87,8 @@ cad-motion calc calc.py --port 8091                          # 開網頁
 cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；結束碼 2＝有項目超出範圍
 ```
 
-- 實體做不到的（行程到底、撞到、夾不住）在 `Output` 寫 `stop=True`，滑桿會停住；只是不理想的留給 ⚠。
+- 實體做不到的（行程到底、撞到、夾不住、對不到焦）在 `Output` 寫 `stop=True`，滑桿兩端會自動縮到做得到的範圍，算不出來的數字也拉不到；只是不理想的留給 ⚠。
+- 重點寫 `key=True`（5～8 項），打開頁面只看到這些；用使用者習慣的單位（例如螢幕寫吋），不要把算得出來的都攤開。
 - 公式要寫出處，並和原始碼或實測比對過才交給使用者。
 - 3D 可以放正式 CAD 模型（`PARTS`、`Part`）。CAD 形狀不會跟著尺寸滑桿變，改到尺寸時用 `why` 說明並畫簡化外形。
 - 只讀專案，不改原始碼；匯出的 JSON 要不要套回模型，由使用者決定。計算檔會被執行，只開自己信任的。

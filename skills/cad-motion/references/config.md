@@ -45,7 +45,7 @@ at = [0, 0, 0]                                # revolute、slider 必填
 axis = [0, 1, 0]                              # 同上；右手定則，不必是單位向量
 range = [0, 90]                               # 必填（fixed 除外）：實際的物理極限，走到就停。從動關節也要寫
 stops = ["根部止擋", "碰到底座"]              # 下限、上限各是什麼擋住的；碰到極限時會顯示
-continuous = false                            # true：真的能一直轉、沒有止擋（只給 revolute）；從動的可以不寫 range，有驅動的 range 只當滑桿範圍
+continuous = false                            # true：真的能一直轉、沒有止擋（只給 revolute）；從動的可以不寫 range，有驅動的 range 只當滑桿最寬的範圍
 lock = 0                                      # 鎖在這個值（例如調好長度的伸縮桿）；組態可以改
 stop_model = "limit"                          # limit：到 range 就停；contact：用 collision 形狀擋
 friction = { value = 20, basis = "assumed" }  # N·mm；slider 是 N。也可只寫數字

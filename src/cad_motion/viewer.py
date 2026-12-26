@@ -25,12 +25,15 @@ from .geometry import color, load_pieces
 from .interference import Route
 from .physics import COLLIDE, STAND_IN, TIMESTEP, VISUAL, Physics
 from .solver import MAX_STEP, LimitError, Mechanism, SolveError
+from .travel import Travel
 from .units import M
 
 HOST = "127.0.0.1"
 FRAME = 1 / 60
 RESERVED = {3245, 3250, 3260}             # CAD Viewer、room-airflow
 MOVE_BUDGET = 0.015                       # 每個畫面最多花幾秒求解，介面才不會卡住
+NARROW = 0.02                             # 能動的範圍比這個小（度、mm）就當作不能動，不顯示滑桿
+TYPING = 0.8                              # 停止輸入幾秒後，才把超過極限的數字改回來（打 100 時會先經過 1）
 STEP_SECONDS = 3.0                        # 播放動作：每一步幾秒
 BACKGROUNDS = {"白": "#FFFFFF", "淺灰": "#DDE3EA", "米色": "#F1EADC", "藍灰": "#5D6E82", "深灰": "#2B2F36", "黑": "#0B0D10"}
 
@@ -134,6 +137,11 @@ class App:
         self.target: dict[str, float] = {}            # 姿勢模式正要走到的驅動值
         self.queue: list[dict[str, float]] = []       # 之後還要走的
         self.final: dict[str, float] = {}             # 姿勢按鈕的目標；直接走會碰到極限時，用它重新排順序
+        self.goal: dict[str, float] = {}              # 姿勢按鈕按下後滑桿先跳到的位置；走到之前不改滑桿，才不會蓋掉使用者正在打的數字
+        self.typed: dict[str, float] = {}             # 每支滑桿最後一次被使用者改的時間
+        self.late = False                             # 有滑桿等著改回極限
+        self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
+        self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
             self.pieces = load_pieces(cfg)
@@ -155,7 +163,8 @@ class App:
         for k, d in self.cfg.drives.items():
             slider = d.joint in self.cfg.joints and self.cfg.joints[d.joint].type == "slider"
             s = g.add_slider(f"{d.label or k}（{'mm' if slider else '度'}）", 0.0, 1.0, 0.1, 0.0)
-            s.on_update(lambda _, k=k: None if self._syncing else self.events.put(("drive", k)))
+            s.precision = 2                            # 兩端是極限，不一定是整數
+            s.on_update(lambda e, k=k: None if e.client is None else self.events.put(("drive", (k, float(e.target.value)))))      # 只收使用者拉的；值先記下，移動中滑桿會被程式改
             self.sliders[k] = s
         if self.cfg.poses:
             b = g.add_button_group("姿勢", list(self.cfg.poses))
@@ -166,20 +175,20 @@ class App:
             b.on_click(lambda e: self.events.put(("play", names.get(e.target.value))))
         self.mode = g.add_checkbox("物理模式（重力＋拖拉）", False)
         self.mode.on_update(lambda _: self.events.put(("mode", self.mode.value)))
-        self.reset_btn = g.add_button("回到開始物理前的姿勢", disabled=True)
+        self.reset_btn = g.add_button("回到開始物理前的姿勢", visible=False)
         self.reset_btn.on_click(lambda _: self.events.put(("reset", None)))
         with g.add_folder("畫面"):
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", BACKGROUNDS[e.target.value])))
             self.bg = g.add_rgb("自訂背景色", _rgb(self.cfg.view.background))
             self.bg.on_update(lambda _: None if self._syncing else self.events.put(("background", None)))
-            self.show_cad = g.add_checkbox("CAD 外形", bool(self.pieces), disabled=not self.pieces)
+            self.show_cad = g.add_checkbox("CAD 外形", bool(self.pieces), visible=bool(self.pieces))
             self.show_cad.on_update(lambda _: self.events.put(("shapes", None)))
             self.show_col = g.add_checkbox("顯示碰撞形狀", False)
             self.show_col.on_update(lambda _: self.events.put(("shapes", None)))
         self.table = g.add_markdown("")
         with g.add_folder("說明", expand_by_default=False):
-            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。碰到物理極限（止擋、行程、零件相碰）會停住，並說明是什麼擋住的。\n\n"
+            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。滑桿兩端就是目前的物理極限（止擋、行程、零件相碰），會跟著其他滑桿變；滑鼠停在名稱上會說明是什麼擋住的。現在不能動的滑桿不顯示。\n\n"
                            "**物理模式**：從目前姿勢放開。按住 Ctrl＋滑鼠右鍵拖零件；加 Shift 改在水平面移動。"
                            "位置以姿勢模式為準，物理模式的迴路會有小殘差。")
         with g.add_folder("假設值", expand_by_default=False):
@@ -192,7 +201,12 @@ class App:
         self.mech = Mechanism(self.cfg, setup)
         self.exact = Mechanism(self.cfg, setup)        # 物理模式比對用
         self.phys = Physics(self.mech, self.pieces)
-        self.play, self.target, self.queue, self.final = None, {}, [], {}
+        name = self.mech.setup_name
+        if name not in self.travels:
+            self.travels[name] = Travel(self.cfg, setup)
+        self.travel = self.travels[name]
+        self.travel.work(self.mech.pose.joints)        # 先算好再顯示，不會出現拉不到的範圍
+        self.play, self.target, self.queue, self.final, self.goal = None, {}, [], {}, {}
         self.set_mode(False)
         self.server.scene.reset()
         self.scene = ViserMujocoScene(self.server, self.phys.model, num_envs=1)
@@ -201,14 +215,10 @@ class App:
         self._add_cad()
         self._shapes()
         self._background()
-        for k, s in self.sliders.items():
-            lo, hi = self.mech.drive_range(k)
-            s.visible = hi > lo                        # 這個組態固定不動的驅動不顯示
-            if hi > lo:
-                self._sync(s, lo, hi, self.mech.drive_values()[k])
+        self._sync_all()
         self._camera()
         self.limits.content = "\n".join(f"- {t}" for t in self.mech.limit_table())
-        self.status, self.dirty = "", True
+        self.status, self.dirty, self.seen = "", True, None
 
     def _camera(self):
         cam = self.server.initial_camera
@@ -275,22 +285,49 @@ class App:
         self.server.scene.set_background_image(np.broadcast_to(rgb, (4, 4, 3)).copy(), format="png")
         self.server.gui.configure_theme(control_width="large", dark_mode=bool(rgb @ [0.299, 0.587, 0.114] < 110))
 
-    def _sync(self, s, lo, hi, value):
-        lo, hi = np.ceil(lo * 100 - 1e-6) / 100, np.floor(hi * 100 + 1e-6) / 100       # 往內取兩位小數
-        self._syncing = True
-        s.min, s.max = min(lo, s.min), max(hi, s.max)
-        s.value = round(float(np.clip(value, lo, hi)), 2)
-        s.min, s.max = lo, hi
-        self._syncing = False
+    def _bounds(self):
+        """滑桿兩端設成目前的物理極限。不能動的不顯示。"""
+        q, self.stuck = self.mech.pose.joints, []
+        for k, s in self.sliders.items():
+            e = self.travel.ends(k, q)
+            if not e:                                  # 行程還在重算：先用舊的
+                continue
+            lo, hi = np.ceil(e.lo * 100 - 1e-6) / 100, np.floor(e.hi * 100 + 1e-6) / 100       # 往內取兩位小數
+            if k in self.goal:
+                lo, hi = min(lo, self.goal[k]), max(hi, self.goal[k])
+            free = hi - lo > NARROW
+            if s.visible != (free and not self.physics_on):
+                s.visible = free and not self.physics_on
+            if not free:
+                why = "；".join(dict.fromkeys(w for w in (e.why_lo, e.why_hi) if w))
+                self.stuck.append((self.cfg.drives[k].label or k) + (f"（{why}）" if why else ""))
+                continue
+            if (s.min, s.max) != (lo, hi):
+                s.min, s.max = float(lo), float(hi)
+            hint = "；".join(f"{t} {v:g}：{w}" for t, v, w in (("下限", lo, e.why_lo), ("上限", hi, e.why_hi)) if w) or None
+            if s.hint != hint:
+                s.hint = hint
+
+    def _sync_all(self):
+        """滑桿的兩端和位置都對齊目前姿勢。"""
+        with self.server.atomic():
+            self._bounds()
+            now = {**self.mech.drive_values(), **self.goal}
+            for k, s in self.sliders.items():
+                v = round(float(np.clip(now[k], s.min, s.max)), 2) if s.visible else round(now[k], 2)
+                if s.value != v:
+                    if time.perf_counter() - self.typed.get(k, -np.inf) < TYPING:
+                        self.late = True               # 可能還在打字，晚一點再改
+                    else:
+                        s.value = v
 
     def set_mode(self, on: bool):
         self.physics_on = on
         self.budget = 0.0
         if self.mode.value != on:
             self.mode.value = on
-        self.reset_btn.disabled = not on
-        for s in self.sliders.values():
-            s.disabled = on
+        self.reset_btn.visible = on
+        self._bounds()                                 # 物理模式不能用滑桿，所以不顯示
         if on:
             self.phys.reset(self.mech.pose)
 
@@ -303,9 +340,11 @@ class App:
             return self._background(arg)
         if kind == "setup" and arg == self.mech.setup_name:
             return                                     # 程式自己改了下拉選單，不是使用者選的
-        if kind == "drive" and abs(self.sliders[arg].value - {**self.mech.drive_values(), **self.target}[arg]) < 0.006:
-            return                                     # 同上，滑桿跟著播放或姿勢移動
         self.status, self.play, self.queue, self.final = "", None, [], {}
+        if kind == "drive":
+            self.typed[arg[0]] = time.perf_counter()
+        else:
+            self.goal, self.typed = {}, {}
         if kind == "setup" and arg != self.mech.setup_name:
             self.load(arg)
         elif kind == "mode" and arg != self.physics_on:
@@ -328,10 +367,11 @@ class App:
                 self.status = f"「{now}」做不到「{arg}」，已換到「{other}」"
             self.set_mode(False)
             to = self.mech.named(arg)
-            self.target, self.final = dict(to), to
-            self._sync_all(to)
+            self.target, self.final, self.goal = dict(to), to, dict(to)
+            self._sync_all()
         elif kind == "drive" and not self.physics_on:
-            self.target[arg] = self.sliders[arg].value
+            self.target[arg[0]] = arg[1]
+            self.goal.pop(arg[0], None)
         self.dirty = True
 
     def _switch(self, setup):
@@ -355,8 +395,8 @@ class App:
         to = min(s + min(dt, 0.1) / STEP_SECONDS, end)
         if int(to) > int(s):                           # 經過轉折點時要真的走到，不抄近路
             self._go(route.points[int(to)])
-        self._go(route.drives(to))
-        self.play = (route, to) if to < end and not self.status else None
+        ok = self._go(route.drives(to))
+        self.play = (route, to) if to < end and ok else None
         self._sync_all()
         self.dirty = True
 
@@ -366,48 +406,59 @@ class App:
         while self.target and time.perf_counter() < end:
             now = self.mech.drive_values()
             n = max(abs(v - now[k]) / MAX_STEP[self.cfg.joints[self.mech.drives[k]].type] for k, v in self.target.items())
-            self._go({k: now[k] + (v - now[k]) / max(1.0, n) for k, v in self.target.items()})
+            ok = self._go({k: now[k] + (v - now[k]) / max(1.0, n) for k, v in self.target.items()})
             if self.status.startswith("⛔") and self.final:       # 一起走會碰到極限：換成一個一個走，排得出來就繼續
                 steps, self.final = self.mech.plan(**self.final), {}
                 if len(steps) > 1:
                     self.status, self.target, self.queue = "", steps[0], steps[1:]
                     continue
-            if self.status:
+            if not ok:
                 self.queue = []
-            if n <= 1 or self.status:
+            if n <= 1 or not ok:
                 self.target = self.queue.pop(0) if self.queue else {}
                 if not self.target:
+                    self.goal = {}
                     self._sync_all()
         self.dirty = True
 
-    def _sync_all(self, values=None):
-        values = {**self.mech.drive_values(), **(values or {})}
-        for k, s in self.sliders.items():
-            if s.visible:
-                self._sync(s, *self.mech.drive_range(k), values[k])
-
-    def _go(self, drives):
+    def _go(self, drives) -> bool:
+        """走過去；走不到是 False，原因寫在 status。"""
+        ok = False
         try:
             self.mech.goto(**drives)
+            ok = True
         except LimitError as e:
             self.status = f"⛔ {e}"
         except SolveError as e:
             self.status = f"⚠ {e}"
         self.phys.reset(self.mech.pose)
+        return ok
 
     # ---- 主迴圈 ----
     def tick(self, dt: float):
         latest = {}
         while not self.events.empty():                 # 同一支滑桿只處理最後一個值
             k, a = self.events.get_nowait()
-            latest.pop((k, a) if k == "drive" else k, None)
-            latest[(k, a) if k == "drive" else k] = (k, a)
+            name = (k, a[0]) if k == "drive" else k
+            latest.pop(name, None)
+            latest[name] = (k, a)
         for k, a in latest.values():
             self.handle(k, a)
         if self.play:
             self._advance(dt)
         if self.target:
             self._approach()
+        if self.late and not self.target and time.perf_counter() - max(self.typed.values(), default=0) >= TYPING:
+            self.late = False
+            self._sync_all()
+        if not self.physics_on:
+            q = self.mech.pose.joints
+            if not self.target:                        # 移動中先不重算，停下來再補
+                self.travel.work(q, time.perf_counter() + MOVE_BUDGET)
+            if q is not self.seen:
+                self._bounds()
+                if all(self.travel.ends(k, q) for k in self.sliders):
+                    self.seen = q
         if self.physics_on:
             self.budget = min(self.budget + dt, 0.05)
             while self.budget >= TIMESTEP:
@@ -453,6 +504,8 @@ class App:
             tail = f"\n\n封閉誤差 {self.mech.pose.closure:.1e} mm"
         if not self.status.startswith("⛔") and (stop := (self.mech.touching(q, 0.1) if self.physics_on else self.mech.touching())):
             tail += "\n\n頂著極限：" + "；".join(stop[:4])
+        if self.stuck and not self.physics_on:
+            tail += "\n\n現在不能動：" + "；".join(self.stuck)
         text = head + "\n".join(rows) + tail + "".join(f"\n\n{x}" for x in (self.status, self.note) if x)
         if text != self.table.content:
             self.table.content = text

@@ -67,6 +67,7 @@ class Output:
     group: str = "結果"
     note: str = ""                          # 超出範圍時顯示的原因
     stop: bool = False                      # lo、hi 是物理極限：實體過不去，滑桿停在極限
+    key: bool = False                       # 重點：畫面上預設顯示；都沒標就全部顯示
 
     def problem(self, v: float) -> str:
         why = f"（{self.note}）" if self.note else ""
@@ -267,24 +268,24 @@ class Calc:
         """實體做不到的原因；做得到是空字串。"""
         return "；".join(f"{o.label} {t}" for k, o in self.outputs.items() if o.stop and (t := o.problem(result[k])))
 
+    def stopped(self, values) -> str:
+        """這組輸入做不到的原因：超過物理極限，或根本算不出來（例如三角形不成立）。做得到是空字串。"""
+        try:
+            return self.blocked(self.run(values))
+        except CalcError as e:
+            return f"算不出來：{e}"
+
     def reach(self, now: dict, want: dict):
-        """從做得到的 now 往 want 走，碰到物理極限就停。回傳 (停在哪, 原因)；走得到時原因是空字串。"""
-        def why(v):
-            try:
-                return self.blocked(self.run(v))
-            except CalcError:
-                return ""                           # 算不出來另外處理，不是極限
-        if not any(o.stop for o in self.outputs.values()):
-            return want, ""
+        """從做得到的 now 往 want 走，碰到極限就停。回傳 (停在哪, 原因)；走得到時原因是空字串。"""
         at = lambda u: {k: now[k] + (want[k] - now[k]) * u for k in want}
         n = max(1, *(math.ceil(abs(want[k] - now[k]) / self.inputs[k].tick - 1e-9) for k in want))
         n, last = min(n, 200), 0.0
         for i in range(1, n + 1):
             u = i / n
-            if t := why(at(u)):
+            if t := self.stopped(at(u)):
                 for _ in range(30):
                     mid = (last + u) / 2
-                    if s := why(at(mid)):
+                    if s := self.stopped(at(mid)):
                         u, t = mid, s
                     else:
                         last = mid
@@ -292,13 +293,44 @@ class Calc:
             last = u
         return want, ""
 
-    def grid(self, x: str, n: int = 61) -> list[float]:
-        i = self.inputs[x]
-        return [i.lo + (i.hi - i.lo) * k / (n - 1) for k in range(n)]
+    def travel(self, x: str, values: dict, n: int = 100):
+        """其他輸入不變時，x 從目前的值往兩邊走得到哪一格：(下限, 上限, 下限的原因, 上限的原因)。
 
-    def sweep(self, x: str, values, n: int = 61):
-        """只改 x，其他輸入不變。逐點產生 (x 值, 結果)；算不出來的點結果是 None。"""
-        for v in self.grid(x, n):
+        產生器，每算一點就 yield，讓畫面能分批做；結果是 return 的值。走得到 lo／hi 時原因是空字串。
+        每邊先粗看 n 點，再找出是哪一格擋住的。
+        """
+        i, v = self.inputs[x], values[x]
+        why = lambda u: self.stopped({**values, x: u})
+        spot = lambda k: round(i.lo + k * i.tick, 10)
+        here = (v - i.lo) / i.tick
+        up = [spot(k) for k in range(math.floor(here + 1e-6) + 1, math.floor((i.hi - i.lo) / i.tick + 1e-6) + 1)]
+        if not up or up[-1] < i.hi - 1e-9:
+            up += [i.hi] if v < i.hi - 1e-9 else []
+        down = [spot(k) for k in range(math.ceil(here - 1e-6) - 1, -1, -1)]
+        out = []
+        for path in (down, up):
+            path = [v, *path]
+            good, bad, reason, stride = 0, None, "", max(1, math.ceil((len(path) - 1) / n))
+            for k in [*range(stride, len(path) - 1, stride), len(path) - 1][: None if len(path) > 1 else 0]:
+                yield
+                if t := why(path[k]):
+                    bad, reason = k, t
+                    break
+                good = k
+            while bad is not None and bad - good > 1:
+                yield
+                mid = (good + bad) // 2
+                if t := why(path[mid]):
+                    bad, reason = mid, t
+                else:
+                    good = mid
+            out.append((path[good], reason))
+        return out[0][0], out[1][0], out[0][1], out[1][1]
+
+    def sweep(self, x: str, values, n: int = 61, span=None):
+        """只改 x，其他輸入不變。逐點產生 (x 值, 結果)；算不出來的點結果是 None。span：(從, 到)，省略＝整個輸入範圍。"""
+        lo, hi = span or (self.inputs[x].lo, self.inputs[x].hi)
+        for v in (lo + (hi - lo) * k / (n - 1) for k in range(n)):
             try:
                 yield v, self.run({**values, x: v})
             except CalcError:

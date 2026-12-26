@@ -10,9 +10,9 @@ INPUTS = {                                                                # 名�
     "load": Input("載重", 10, 0, 50, "N", step=1, group="輸入", note="出處，滑鼠停在滑桿上會顯示"),   # 標籤, 預設, 下限, 上限, 單位
     "arm": Input("力臂", 100, 50, 200, "mm"),
 }
-OUTPUTS = {"moment": Output("力矩", "N·mm", lo=0, hi=4000, digits=1, group="結果", note="超出時顯示的原因"),   # lo、hi＝合格範圍，超出只標 ⚠
-           "reach": Output("伸出", "mm", hi=180, note="碰到牆", stop=True)}          # stop=True：物理極限，實體過不去，滑桿會停在那裡
-PLOTS = [Plot("力矩", "load", ["moment"])]                                # 標題、x＝輸入、y＝輸出（同單位）；畫面上可以換橫軸
+OUTPUTS = {"moment": Output("力矩", "N·mm", lo=0, hi=4000, digits=1, group="結果", note="超出時顯示的原因", key=True),   # lo、hi＝合格範圍，超出只標 ⚠；key＝重點
+           "reach": Output("伸出", "mm", hi=180, note="碰到牆", stop=True)}          # stop=True：物理極限，實體過不去，滑桿只到那裡
+PLOTS = [Plot("力矩", "load", ["moment"])]                                # 可省略。標題、x＝輸入、y＝輸出（同單位）；排在圖表選單最前面
 
 def compute(p):                                                           # 要回傳 OUTPUTS 的每一項，可以多回傳給 scene 用
     if p.arm <= 0: raise ValueError("力臂要大於 0")                       # 算不出來就丟 ValueError，畫面會顯示原因
@@ -29,7 +29,10 @@ VIEW = (1, 1, 0.5)                                                        # 從�
 ```
 
 - **物理極限一定要寫 `stop=True`**：行程到底、撞到東西、夾不住。只是不理想的（畫質、餘裕偏小）不要寫，讓使用者看得到差多少。
-  停在極限時畫面會說明原因；預設值不能超過極限；做不到的數字不能載入，也不能匯出。圖表仍畫出整條曲線和極限的虛線。
+  `Input` 的下限、上限是最寬的範圍；畫面上滑桿的兩端會再縮到「其他輸入不變時做得到的最後一格」，跟著其他滑桿變。`compute` 丟 `ValueError` 的數字也拉不到。
+  滑到兩端時畫面會說明原因；預設值不能超過極限；做不到的數字不能載入，也不能匯出。
+- **先顯示重點**：做決定或安裝時要用的 5～8 項寫 `key=True`，打開頁面只顯示這些；其他的使用者在「要顯示哪些參數」勾選。超出範圍的一定顯示。都沒寫 `key` 就全部顯示。
+- 圖表預設收起來。它回答「拉這支滑桿，某個數值變多快、離界線多遠」，挑尺寸時才需要；一次一張，數值和滑桿都可以換。
 - `why` 有字：這個零件改畫 `instead`，並在畫面上說明。STEP 檔不存在時，也會自動改畫 `instead`。
 - 同一個 `Part` 名稱在一次 `scene` 裡只能出現一次；沒出現的不顯示。
 - 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width)`、`Sheet(corners, color)`、`Ball(at, r, color)`、`Label(text, at)`。

@@ -30,13 +30,25 @@ class Page:
         self.p.get_by_text(label, exact=True).filter(visible=True).first.click()
         self.p.wait_for_timeout(wait)
 
-    def drive(self, label, v, wait=900):
+    def ends(self, label):
+        """滑桿的兩端：和標籤最近的那支。"""
+        y = self.p.get_by_text(label).filter(visible=True).first.bounding_box()["y"]
+        s = self.p.get_by_role("slider")
+        e = min((s.nth(i) for i in range(s.count())), key=lambda e: abs(e.bounding_box()["y"] - y))
+        return tuple(float(e.get_attribute(f"aria-value{k}")) for k in ("min", "max"))
+
+    def box(self, label):
         """滑桿右邊的數字框：取和標籤同一列的那個。"""
         y = self.p.get_by_text(label).filter(visible=True).first.bounding_box()["y"]
         boxes = self.p.locator("input").filter(visible=True)
-        e = min((boxes.nth(i) for i in range(boxes.count()) if re.fullmatch(r"[\d.\-]+", boxes.nth(i).input_value() or "")),
-                key=lambda e: abs(e.bounding_box()["y"] - y))
-        e.fill(str(v))
+        return min((boxes.nth(i) for i in range(boxes.count()) if re.fullmatch(r"[\d.\-]+", boxes.nth(i).input_value() or "")),
+                   key=lambda e: abs(e.bounding_box()["y"] - y))
+
+    def drive(self, label, v, wait=900):
+        e = self.box(label)
+        e.click()                                              # 真的用鍵盤打：fill() 偶爾不會觸發這個數字框的更新
+        self.p.keyboard.press("Control+a")
+        self.p.keyboard.type(str(v))
         e.press("Enter")
         self.p.wait_for_timeout(wait)
 
