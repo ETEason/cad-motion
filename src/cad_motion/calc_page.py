@@ -7,12 +7,14 @@ import queue
 import time
 
 import numpy as np
+from PIL import Image
+from scipy.spatial.transform import Rotation
 from viser import uplot
 
-from . import look
-from .calc import Ball, Box, Calc, CalcError, Label, Line, Part, Plot, Rod, Sheet, simple
+from . import look, scenery
+from .calc import Ball, Box, Calc, CalcError, Eye, Label, Line, Part, Plot, Rod, Sheet, simple
 from .config import ConfigError
-from .viewer import BACKGROUNDS, HOST, TYPING, _rgb, start_server
+from .viewer import BACKGROUNDS, HOST, TYPING, Eyes, _rgb, place_gui, start_server
 
 SWEEP_BUDGET = 0.012                      # 每輪最多花幾秒算圖表，滑桿才不會卡
 SAME = "自動"
@@ -66,6 +68,18 @@ def extent(shapes):
             pts += [np.array(q, float) - r, np.array(q, float) + r]
     p = np.array(pts or [[0, 0, 0], [100, 100, 100]], float)
     return p.min(0), p.max(0)
+
+
+def pose_of(corners):
+    """Sheet 的 4 個角（左下、右下、右上、左上）→ (中心, 四元數, 寬, 高)；上下寬不同時取平均。viser 的圖片：x 往右、y 往下。"""
+    a, b, c, d = np.array(corners, float)
+    r, u = (b - a + c - d) / 2, (d - a + c - b) / 2
+    w, h = np.linalg.norm(r), np.linalg.norm(u)
+    x = r / w
+    y = -(u - (u @ x) * x)
+    y /= np.linalg.norm(y)
+    q = Rotation.from_matrix(np.stack([x, y, np.cross(x, y)], 1)).as_quat()
+    return (a + b + c + d) / 4, (q[3], *q[:3]), w, h
 
 
 class Chart:
@@ -188,6 +202,9 @@ class Page:
         self.start = c.resolve({**c.defaults, **(values or {})})
         self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items() if not i.switch}
         self.nodes, self.seen, self.note = [], None, ""
+        self.use, self.sun, self.stage = c.place.use, c.place.light, None      # 情境、光線、目前的擺設
+        self.here = {}
+        self.images, self.inside = {}, {}                 # 貼圖的平面；在第一人稱裡的瀏覽器 → 哪個眼睛
         self.good, self.stop = dict(self.start), ""       # 上一組實體做得到的輸入；停在極限的原因
         self.ends, self.done, self.job = {}, {}, None     # 每支滑桿目前的 (下限, 上限, 原因, 原因)、是用哪組數字算的、正在算的
         self.asked = None                                 # 超過極限的輸入和時間；停止打字後才把滑桿改回來
@@ -206,10 +223,14 @@ class Page:
         self._background(_rgb(BACKGROUNDS["深灰"]))
         self._camera()
         self._add_cad()
+        self._restage()
 
     def _build(self):
         g = self.server.gui
         put = lambda *e: (lambda _: self.events.put(e))
+        if self.c.scenarios:
+            b = g.add_button_group("使用情境", list(self.c.scenarios))
+            b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
         self.sliders = {}
         groups = {}
         for k, i in self.c.inputs.items():
@@ -238,6 +259,9 @@ class Page:
             up = g.add_upload_button("載入 JSON", mime_type="application/json")
             up.on_upload(lambda _: self.events.put(("load", (up.value.name, up.value.content))))
             self.file_note = g.add_markdown("")
+        with g.add_folder("情境和視角"):
+            place_gui(self.server, self.events, self.use, self.sun)
+            self.eyes = Eyes(self.server, [s.name for s in self.c.shapes(self.start, self.c.run(self.start)) if isinstance(s, Eye)] or ["站在前面"], self.events)
         with g.add_folder("畫面", expand_by_default=False):
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", _rgb(BACKGROUNDS[e.target.value]))))
@@ -257,17 +281,17 @@ class Page:
 
     def _add_cad(self):
         """每個 Part 一個座標框，裡面依顏色各一個網格和輪廓線；之後只移動座標框，不重送網格。"""
-        self.frames = {}
+        self.frames, self.edges = {}, []
         for name, pieces in self.cad.items():
             self.frames[name] = self.server.scene.add_frame(f"/cad/{name}", show_axes=False, visible=False)
             groups = {}
             for color, v, f in pieces:
                 groups.setdefault(color, []).append((v, f))
-            for i, (color, Q) in enumerate(groups.items()):
+            for i, ((color, kind), Q) in enumerate(groups.items()):
                 v, f, n, e = look.join([look.shade(v, f) for v, f in Q])
                 see = self.c.parts[name].opacity
-                look.add_mesh(self.server.scene, f"/cad/{name}/{i}", v * self.unit, f, n, _rgb(color), see)
-                look.add_edges(self.server.scene, f"/cad/{name}/{i}_edge", e * self.unit, _rgb(color))
+                look.add_mesh(self.server.scene, f"/cad/{name}/{i}", v * self.unit, f, n, _rgb(color), see, finish=kind, mm=v)
+                self.edges.append(look.add_edges(self.server.scene, f"/cad/{name}/{i}_edge", e * self.unit, _rgb(color)))
 
     def _place(self, shapes):
         """擺好用得上的正式模型，回傳還要用簡化外形畫的。"""
@@ -298,7 +322,7 @@ class Page:
         shapes = self.c.shapes(self.c.defaults, self.base)
         box = [Box(tuple(hi - lo), tuple((lo + hi) / 2)) for s in shapes if isinstance(s, Part) and not s.instead and s.name in self.cad
                for R, t in [s.place()] for v in [np.concatenate([q[1] for q in self.cad[s.name]]) @ R.T + t] for lo, hi in [(v.min(0), v.max(0))]]
-        lo, hi = extent(simple(shapes) + box)
+        lo, hi = self.reach = extent(simple(shapes) + box)
         d, size = np.array(self.c.view, float), 2.0
         self.unit = size / max(np.linalg.norm(hi - lo), 1e-6)
         lo, hi = lo * self.unit, hi * self.unit
@@ -308,7 +332,95 @@ class Page:
         cam = self.server.initial_camera
         cam.fov = np.radians(38)
         cam.look_at, cam.position = tuple(mid), tuple(mid + 1.9 * size * d)
-        look.lights(self.server.scene, d)
+
+    # ---- 情境 ----
+    def _restage(self):
+        """擺上或收掉情境。道具避開預設位置的每個零件。"""
+        for frame, _ in getattr(self, "drawn", {}).values():
+            frame.remove()
+        self.drawn, self.stage, c = {}, None, self.c.place
+        room = self.use == "room"
+        if self.use != "none":
+            shapes, busy = self.c.shapes(self.c.defaults, self.base), []
+            for s in shapes:
+                if isinstance(s, Part) and s.name in self.cad:
+                    R, t = s.place()
+                    busy += [((w := v @ R.T + t).min(0), w.max(0)) for _, v, _ in self.cad[s.name]]
+                elif isinstance(s, (Box, Rod, Part)):
+                    busy += [extent([q]) for q in simple([s]) if isinstance(q, (Box, Rod))]
+            self.stage = scenery.build(self.use, *self.reach, self.c.view, floor=c.floor if room else None, space=c.space if room else None, night=self.sun == "night", busy=busy, props=c.props)
+            self.drawn = scenery.add(self.server.scene, self.stage, self.unit)
+        self._light()
+        for e in self.edges:                              # 情境裡有影子和材質，不需要輪廓線
+            e.visible = not self.stage
+
+    def _light(self):
+        if self.stage:
+            scenery.light(self.server.scene, self.stage, self.sun == "night", self.unit)
+        else:
+            look.lights(self.server.scene, np.array(self.c.view, float))
+
+    def _eye(self, name):
+        """(眼睛, 看哪裡, 視角)；離開是 None。"""
+        if name in (None, "離開"):
+            return None
+        if e := self.here.get(name):
+            return e.at, e.look, e.fov
+        return *scenery.standing(self.stage, *self.reach, self.c.view, self.c.place.floor), scenery.FOV
+
+    def _enter(self, client, name):
+        eye = self._eye(name)
+        if eye:
+            self.inside[client.client_id] = name, np.array(eye[0], float)
+        else:
+            self.inside.pop(client.client_id, None)
+        self.eyes.go(client, eye, self.unit)
+        self.seen = None                                  # 眼睛那個點的球、視線要收起來或畫回來
+
+    def _follow(self):
+        """滑桿改了眼睛的位置：在第一人稱裡的人跟著移動，頭朝哪裡不變。"""
+        on = self.server.get_clients()
+        for k, (name, was) in list(self.inside.items()):
+            if k not in on:
+                self.inside.pop(k)
+            elif (e := self.here.get(name)) and np.linalg.norm(np.array(e.at, float) - was) > 1e-6:
+                now, cam = np.array(e.at, float), on[k].camera
+                self.inside[k] = name, now
+                cam.position = tuple(np.array(cam.position) + (now - was) * self.unit)       # look_at 會一起平移
+
+    def _images(self, shapes):
+        """貼圖的平面：圖只送一次，之後只改位置和大小。"""
+        k = 0
+        for s in shapes:
+            if not (isinstance(s, Sheet) and s.image):
+                continue
+            at, q, w, h = pose_of(s.corners)
+            at, w, h = at * self.unit, w * self.unit, h * self.unit
+            old = self.images.get(k)
+            if old is None or old[0] != s.image:
+                if s.image == "sample":
+                    a = scenery.sample()
+                else:
+                    try:
+                        im = Image.open(self.c.path.parent / s.image).convert("RGB")
+                    except OSError as e:
+                        raise CalcError(f"Sheet 的 image 讀不到：{e}") from None
+                    im.thumbnail((1600, 1600))
+                    a = np.asarray(im)
+                self.images[k] = s.image, self.server.scene.add_image(f"/calc_image/{k}", a, w, h, format="jpeg", jpeg_quality=90, cast_shadow=False, receive_shadow=False, wxyz=q, position=at)
+            else:
+                f = old[1]
+                f.position, f.wxyz = at, q
+                if abs(f.render_width - w) + abs(f.render_height - h) > 1e-9:
+                    f.render_width, f.render_height = float(w), float(h)
+            k += 1
+        for i in [i for i in self.images if i >= k]:
+            self.images.pop(i)[1].remove()
+
+    def _near_eye(self, s):
+        """在第一人稱時，眼睛那一點上的球、標籤和視線會擋在鏡頭前，不畫。"""
+        pts = {Ball: lambda: [s.at], Label: lambda: [s.at], Line: lambda: s.points}.get(type(s), list)()
+        return any(np.linalg.norm(np.subtract(p, e)) < 60 for _, e in self.inside.values() for p in pts)
 
     # ---- 事件 ----
     def handle(self, kind, arg):
@@ -320,6 +432,16 @@ class Page:
                     b.value = k in arg
             elif kind == "background":
                 self._background(arg)
+            elif kind == "scene" and arg != self.use:
+                self.use = arg
+                self._restage()
+            elif kind == "light" and arg != self.sun:
+                self.sun = arg
+                self._restage()
+            elif kind == "eye":
+                self._enter(*arg)
+            elif kind == "scenario":
+                self._scenario(*arg)
             elif kind == "save":
                 self.file_note.content = f"已存成 {self.c.save(self.values())}"
             elif kind == "download" and arg:
@@ -333,6 +455,20 @@ class Page:
                 self.file_note.content = f"已載入 {arg[0]}"
         except (ConfigError, CalcError, OSError) as e:
             self.file_note.content = f"⚠ {e}".replace("\n", "\n\n")
+
+    def _scenario(self, client, name):
+        s = self.c.scenarios[name]
+        use, sun = s.scene or self.use, s.light or self.sun
+        if (use, sun) != (self.use, self.sun):
+            self.use, self.sun = use, sun
+            self._restage()
+        if s.values:
+            to, why = self.c.reach(self.good, self.c.resolve({**self.good, **s.values}))      # 做不到就停在極限
+            self._set(self.c.resolve(to))
+            self.stop = why
+        self._update(self.good)                           # 先更新，眼睛才在新的位置
+        if client:
+            self._enter(client, s.eye)
 
     def values(self):
         return self.c.resolve({k: float(np.clip(s.value, self.c.inputs[k].lo, self.c.inputs[k].hi)) for k, s in self.sliders.items()})
@@ -490,8 +626,13 @@ class Page:
         bad = self.c.problems(self.result)
         self._say()
         self.text.content = self._table(bad)
+        self.here = {s.name: s for s in shapes if isinstance(s, Eye)}
+        self._follow()
+        shapes = [s for s in shapes if not isinstance(s, Eye)]
         with self.server.atomic():
-            nodes = [draw(self.server.scene, f"/calc/{n}", s, self.unit) for n, s in enumerate(self._place(shapes))]
+            shapes = [s for s in self._place(shapes) if not self._near_eye(s)]
+            self._images(shapes)
+            nodes = [draw(self.server.scene, f"/calc/{n}", s, self.unit) for n, s in enumerate(s for s in shapes if not (isinstance(s, Sheet) and s.image))]
             for old in self.nodes[len(nodes):]:
                 old.remove()
             self.nodes = nodes

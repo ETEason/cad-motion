@@ -11,6 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr,
 Vec3 = tuple[float, float, float]
 Range = tuple[float, float]
 Basis = Literal["measured", "catalog", "assumed"]
+Look = Literal["plastic", "metal", "wood", "cloth", "ceramic"]          # 質感，只影響顯示
 
 
 class ConfigError(ValueError):
@@ -82,6 +83,7 @@ class Material(_Strict):
     g_cm3: float | None = Field(None, gt=0)
     kg_each: float | None = Field(None, gt=0)  # 每個實體的重量（CAD 畫成實心、實際是空心時用）
     color: str | None = Field(None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    look: Look | None = None
     basis: Basis = "assumed"
     note: str = ""
 
@@ -89,8 +91,8 @@ class Material(_Strict):
     def _some(self):
         if self.g_cm3 and self.kg_each:
             raise ValueError("g_cm3 和 kg_each 只能寫一個")
-        if not (self.g_cm3 or self.kg_each or self.color):
-            raise ValueError("要寫 g_cm3、kg_each 或 color")
+        if not (self.g_cm3 or self.kg_each or self.color or self.look):
+            raise ValueError("要寫 g_cm3、kg_each、color 或 look")
         return self
 
 
@@ -135,6 +137,7 @@ class Part(_Strict):
     density: Density | None = None
     com: Vec3 | None = None
     color: str = Field("#8AA4C8", pattern=r"^#[0-9A-Fa-f]{6}$")
+    look: Look = "plastic"
     visual: list[Shape] = []
     collision: list[Shape] = []
 
@@ -301,6 +304,55 @@ class View(_Strict):
     background: str = Field("#2B2F36", pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
+class SceneModel(Source):
+    """情境裡的家具：只當背景，不參與求解和干涉檢查；物理模式的道具會碰到它。"""
+
+    color: str = Field("#C4A27A", pattern=r"^#[0-9A-Fa-f]{6}$")
+    look: Look = "plastic"
+    setups: list[str] = []                     # 只在這些組態出現；省略＝都在
+
+
+class Scene(_Strict):
+    """使用情境。只影響顯示和物理模式的道具。"""
+
+    use: Literal["none", "desk", "room"] = "none"     # 打開頁面時用哪一個；畫面上隨時可以換
+    light: Literal["day", "night"] = "day"
+    floor: float | None = None                 # 桌面或地板的高度；省略＝機構最低的地方
+    space: tuple[Range, Range] | None = None   # 房間的範圍 [[x0, y0], [x1, y1]]；省略＝自動
+    props: bool = True                         # 書、杯子、盆栽這些道具
+    models: list[SceneModel] = []
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.space and any(a >= b for a, b in zip(*self.space)):
+            raise ValueError("space 要寫成 [[小 x, 小 y], [大 x, 大 y]]")
+        return self
+
+
+class Eye(_Strict):
+    """第一人稱：眼睛在哪、看哪裡。"""
+
+    at: Vec3
+    look: Vec3
+    fov: float = Field(65, ge=15, le=100)
+
+    @model_validator(mode="after")
+    def _apart(self):
+        if self.at == self.look:
+            raise ValueError("at 和 look 不能是同一點")
+        return self
+
+
+class Scenario(_Strict):
+    """一鍵切換：有寫的才換。"""
+
+    setup: str | None = None
+    pose: str | None = None
+    scene: Literal["none", "desk", "room"] | None = None
+    light: Literal["day", "night"] | None = None
+    eye: str | None = None
+
+
 class Config(_Strict):
     schema_: Literal[1] = Field(alias="schema")
     name: str
@@ -320,6 +372,9 @@ class Config(_Strict):
     motions: dict[str, Motion] = {}
     clearance: Clearance = Clearance()
     view: View = View()
+    scene: Scene = Scene()
+    eyes: dict[str, Eye] = {}
+    scenarios: dict[str, Scenario] = {}
     _dir: Path = PrivateAttr(default=Path("."))        # 設定檔所在資料夾
 
     def problems(self) -> list[str]:
@@ -438,6 +493,12 @@ class Config(_Strict):
         for i, pair in enumerate(self.contact.ignore):
             for k in pair:
                 part(f"contact.ignore[{i}]", k)
+        for i, s in enumerate(self.scene.models):
+            out += [f"scene.models[{i}].setups：沒有組態「{k}」" for k in s.setups if k not in self.setups]
+        for n, s in self.scenarios.items():
+            for k, v, have in (("setup", s.setup, self.setups), ("pose", s.pose, self.poses), ("eye", s.eye, self.eyes)):
+                if v is not None and v not in have:
+                    out.append(f"scenarios.{n}.{k}：沒有「{v}」；有的是 {'、'.join(have) or '（沒有）'}")
         return out
 
     def assumptions(self) -> list[str]:

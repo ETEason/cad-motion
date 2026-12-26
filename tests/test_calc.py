@@ -119,11 +119,11 @@ def test_cad_part_moves_with_the_sliders(make):
     p = make(GOOD, *CAD)
     trimesh.creation.box(bounds=[[0, 0, 0], [3, 1, 1]]).export(p.parent / "bar.stl")
     c = load_calc(p)
-    (color, v, f), = c.cad()["bar"]
+    ((color, look), v, f), = c.cad()["bar"]
     s, = c.shapes({**c.defaults, "a": 2}, c.run(c.defaults))
     R, t = s.place()
     w = v @ R.T + t                                          # 繞 (1,0,0) 的 z 軸轉 90°，再上移 2：(x, y, z) → (1−y, x−1, z+2)
-    assert color == "#112233" and len(f) == 12 and not s.why
+    assert color == "#112233" and look == "plastic" and len(f) == 12 and not s.why
     assert w.min(0) == pytest.approx([0, -1, 2]) and w.max(0) == pytest.approx([1, 2, 3])
     s, = c.shapes({**c.defaults, "b": 5}, c.run(c.defaults))
     assert s.why == "邊 b 改了" and simple([s]) == [Rod((0, 0, 0), (3, 0, 0))]

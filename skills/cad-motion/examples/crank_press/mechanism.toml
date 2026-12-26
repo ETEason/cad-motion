@@ -84,6 +84,18 @@ steps = [{ crank = 0 }, { crank = 360 }]
 
 [view]
 from = [0.4, -1, 0.5]
+[scene]                                       # 使用情境：放在書桌上看；畫面上可以換
+use = "desk"
+[eyes."坐著看"]                               # 第一人稱
+at = [50, -560, 330]
+look = [50, 0, 0]
+[scenarios."桌上試玩"]
+scene = "desk"
+light = "day"
+[scenarios."夜燈下"]
+scene = "desk"
+light = "night"
+eye = "坐著看"
 
 # ---- 量測值 ----
 [measures.x]

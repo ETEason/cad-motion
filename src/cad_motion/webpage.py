@@ -1,4 +1,4 @@
-"""加在 viser 網頁裡的一小段程式：滾輪調滑桿、方向鍵不再同時轉動 3D 視角、提示指到名稱才顯示、曲面保留算好的法向量。
+"""加在 viser 網頁裡的一小段程式：滾輪調滑桿、方向鍵不再同時轉動 3D 視角、第一人稱、影子、提示指到名稱才顯示、曲面保留算好的法向量。
 
 viser 的 3D 視角監聽整頁的方向鍵，只避開文字框，沒有避開滑桿；滑桿也不支援滾輪。
 這裡只在送出網頁時插入 <script>（viser 自己輸出單檔網頁也是這樣插），不改 viser 安裝的檔案。
@@ -67,6 +67,33 @@ SCRIPT = r"""
     queue = Math.max(-5, Math.min(5, queue + n));
     if (!busy) turn(slider(row), e.shiftKey);
   }, { capture: true, passive: false });
+
+  // 第一人稱：Python 把「最近」和「最遠」的距離設成一樣（scenery.enter），視點就只剩轉頭。
+  // 這時拖曳、方向鍵的方向要反過來，走路速度由那個距離換算，滾輪改成放大縮小。
+  let cam = null, app = null;
+  const inside = () => cam && cam.minDistance > 0.999 * cam.maxDistance;
+  globalThis.__cadCam = (c, a) => {
+    cam = c;
+    app = a;
+    globalThis.__cadCam.now = () => ({ at: c.getPosition().toArray(), look: c.getTarget().toArray(), fov: c.camera.fov, inside: inside() });     // 檢查用
+    const { rotate, truck, forward, elevate } = c;
+    c.rotate = (x, y, t) => (inside() ? rotate.call(c, -0.45 * x, -0.45 * y, t) : rotate.call(c, x, y, t));
+    const pace = (t) => (inside() && !t ? 60 * c.maxDistance : 1);        // 滑鼠拖的（t 是 true）不變；按鍵原本每秒 2 單位，換成每秒 1.2 m
+    c.truck = (x, y, t) => truck.call(c, x * pace(t), y * pace(t), t);
+    c.forward = (d, t) => forward.call(c, d * pace(t), t);
+    c.elevate = (d, t) => elevate.call(c, d * pace(t), t);
+    return c;
+  };
+  addEventListener('wheel', (e) => {
+    if (!inside() || !(e.target instanceof HTMLCanvasElement)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const k = cam.camera;
+    k.fov = Math.max(15, Math.min(95, k.fov * Math.exp((e.deltaY * (e.deltaMode === 1 ? 33 : 1)) / 1500)));
+    k.updateProjectionMatrix();
+    app.sendCamera && app.sendCamera();
+    app.requestRender();
+  }, { capture: true, passive: false });
 })();
 """
 
@@ -84,6 +111,11 @@ PATCHES = [
     # 勾選框自己掛提示，也改成交給名稱
     (V + r"!=null&&\(" + V + "=" + J + r"\([\w$]+,\{zIndex:100,label:\1,.{0,120}?`inline-block`\},children:\2\}\)\}\)\),\(0,\3\.jsx\)\(([\w$]+),\{uuid:",
      "(0,$3.jsx)($4,{hint:$1,uuid:"),
+    # 第一人稱要改的視角控制
+    (r"\.cameraControl=([\w$]+)===null\?null:([\w$]+)\(\1,([\w$]+)\)", ".cameraControl=$1===null?null:$2(globalThis.__cadCam($1,$3),$3)"),
+    # 影子：原本的設定在平面上會有網紋
+    (r"\"shadow-camera-near\":\.001,(.{0,30}?)\"shadow-bias\":-1e-5,\"shadow-mapSize-width\":1024,\"shadow-mapSize-height\":1024,\"shadow-radius\":8",
+     '"shadow-camera-near":.02,$1"shadow-bias":-4e-4,"shadow-normalBias":.0015,"shadow-mapSize-width":2048,"shadow-mapSize-height":2048,"shadow-radius":4'),
 ]
 UNPACK = b"const code=td.decode(heap.subarray(up+ss,up+sz));"
 KEEP = UNPACK[:-1] + "".join(f".replace(/{a}/g,{json.dumps(b)})" for a, b in PATCHES).encode() + b";"

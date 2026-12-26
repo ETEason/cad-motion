@@ -6,6 +6,7 @@
 - 迴路接點本身的摩擦、阻尼 MuJoCo 的 connect 沒有，沒有模擬。
 - 有 CAD 的零件，重量、重心、慣量由實體算（geometry.py）；沒有的用設定檔的 mass＋com，慣量由 visual 形狀估。
 - 軸和孔不做碰撞，由關節表示；碰撞只看設定檔的 collision。
+- 情境的道具（scenery.py）只有介面會放進來：它們會碰到機構、桌面、地板；機構自己不碰桌面和地板，結果和沒有情境時一樣。
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ SOLIMP = "0.95 0.99 0.001"     # 接觸、止擋
 # 迴路和連動要更硬：完整機構的左支架只靠 X 連桿撐著，接點差 0.01 mm，支架尾端就差約 0.1 mm。
 LOOP_SOLREF = "0.003 1"        # 不可小於 2 × timestep
 LOOP_SOLIMP = "0.999 0.9999 0.001"
-STAND_IN, VISUAL, COLLIDE = "1", "2", "3"     # geom group：有 CAD 時的簡化桿件（預設不顯示）、簡化外形、碰撞
+STAND_IN, VISUAL, COLLIDE, SCENERY = "1", "2", "3", "5"     # geom group：有 CAD 時的簡化桿件（預設不顯示）、簡化外形、碰撞、情境（另外畫，不由 mjviser 顯示）
+BIG, MANY = 10.0, 60          # 道具會碰到的 CAD 實體：至少這麼大（mm）、每個零件最多幾塊
 
 
 def _s(v):
@@ -69,8 +71,9 @@ def _inertia_per_mass(shapes: list[Shape]):
 
 
 class Physics:
-    def __init__(self, mech: Mechanism, pieces: list[Piece] | None = None):
-        self.mech, self.cfg = mech, mech.cfg
+    def __init__(self, mech: Mechanism, pieces: list[Piece] | None = None, stage=None, solid=()):
+        """stage：scenery.Stage；solid：情境裡固定的家具（Piece）。"""
+        self.mech, self.cfg, self.stage, self.solid = mech, mech.cfg, stage, solid
         self.pieces = load_pieces(self.cfg) if pieces is None else pieces
         self.inertia = inertias(self.cfg, self.pieces, mech.parts)
         bare = [n for n in mech.parts if self._moves(n) and n not in self.inertia]
@@ -280,6 +283,9 @@ class Physics:
         for n in mech.parts:
             fill(n)
 
+        if self.stage:
+            self._scenery(asset, world, body)
+
         eq = ET.SubElement(root, "equality")
         two = not mech.loop_axis_is_implied()
         for l in cfg.loops:
@@ -310,6 +316,54 @@ class Physics:
             ET.SubElement(con, "exclude", body1=pair[0], body2=pair[1])
         ET.indent(root)
         return ET.tostring(root, encoding="unicode")
+
+    def _scenery(self, asset, world, body):
+        """道具、桌面、地板、家具。碰撞位元：機構的 collision 是 1；桌面、家具、機構的 CAD 凸包是 2，彼此不碰；道具兩種都碰。"""
+        S, still = self.stage, dict(group=SCENERY, contype="2", conaffinity="0", friction="0.5 0.005 0.0001", mass="0")
+        m = lambda v: _s(np.array(v, float) * U.M)
+        (x0, y0), (x1, y1) = S.space
+
+        def slab(name, p, n):                                  # 厚板，一面過 p、朝 n。不用 plane：mjviser 會把它畫成格線
+            n = np.array(n, float)
+            ET.SubElement(world, "geom", dict(name=f"scenery {name}", type="box", size=_s(np.where(n != 0, 0.2, 20)), pos=_s(np.array(p, float) * U.M - 0.2 * n)) | still)
+        slab("floor", ((x0 + x1) / 2, (y0 + y1) / 2, S.low), (0, 0, 1))
+        if S.kind == "room":                                   # 牆：東西滾不出去
+            for k, (n, p) in enumerate((((1, 0, 0), (x0, y0)), ((-1, 0, 0), (x1, y1)), ((0, 1, 0), (x0, y0)), ((0, -1, 0), (x1, y1)))):
+                slab(f"wall {k}", (*p, S.low), n)
+        else:
+            ET.SubElement(world, "geom", dict(name="scenery desk", type="box", size=m(((x1 - x0) / 2, (y1 - y0) / 2, 16)), pos=m(((x0 + x1) / 2, (y0 + y1) / 2, S.floor - 16))) | still)
+            slab("wall", np.array([(x0 + x1) / 2, (y0 + y1) / 2, S.low]) + S.back * (abs(S.back) @ (x1 - x0, y1 - y0, 0) / 2 + 25), -S.back)
+
+        def lump(to, name, v):
+            ET.SubElement(asset, "mesh", name=name, vertex=m(v.ravel()), inertia="convex", maxhullvert="32")
+            ET.SubElement(to, "geom", dict(name=name, type="mesh", mesh=name) | still)
+
+        def main(P):
+            size = {id(q): np.ptp(q.v, 0) for q in P}
+            return sorted((q for q in P if size[id(q)].max() > BIG and size[id(q)].min() > 0.2), key=lambda q: -q.volume)[:MANY]
+        for part in self.mech.parts:                           # 沒寫 collision 的零件，用 CAD 凸包讓道具碰得到
+            if not self.cfg.parts[part].collision:
+                for k, q in enumerate(main([q for q in self.pieces if q.part == part])):
+                    lump(body[part], f"{part} scenery {k}", q.v - self._origin[part])
+        for k, q in enumerate(main(list(self.solid))):
+            lump(world, f"furniture {k}", q.v)
+        for it in S.items:
+            if not it.hits:
+                continue
+            h = np.radians(it.yaw) / 2
+            b = ET.SubElement(world, "body", name=f"scenery {it.name}", pos=m(it.at), quat=_s([np.cos(h), 0, 0, np.sin(h)]))
+            if it.kg:
+                ET.SubElement(b, "freejoint")
+            total = sum(np.prod(s) for _, s, _ in it.hits)
+            for k, (kind, size, at) in enumerate(it.hits):
+                a = dict(still, name=f"scenery {it.name} {k}", type=kind.removesuffix("-x"), size=m(size), pos=m(at))
+                if kind.endswith("-x"):
+                    a["zaxis"] = "1 0 0"
+                if it.kg:
+                    a |= dict(contype="2", conaffinity="3", mass=_s(it.kg * np.prod(size) / total), condim="4" if kind == "sphere" else "3")
+                    if kind in ("sphere", "capsule-x"):        # 會滾的：加一點滾動阻力，才會停下來
+                        a |= dict(condim="6", friction="0.5 0.005 0.002" if kind == "sphere" else "0.5 0.005 0.0004")
+                ET.SubElement(b, "geom", a)
 
     def _couple(self, eq, k, c):
         """齒比：用 joint equality。"""

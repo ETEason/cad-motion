@@ -1,10 +1,12 @@
 """曲柄滑塊的滑桿計算頁。開啟：uv run --extra cad cad-motion calc skills/cad-motion/examples/crank_press/calc.py"""
 from math import asin, cos, degrees, pi, radians, sin, sqrt
 
-from cad_motion.calc import Cad, Input, Output, Part, Plot, Rod
+from cad_motion.calc import Cad, Eye, Input, Output, Part, Plot, Rod, Scenario, Scene
 
 TITLE = "曲柄滑塊"
 VIEW = (0.4, -1, 0.5)
+SCENE = Scene(use="desk")                              # 放在書桌上看；畫面上可以換
+SCENARIOS = {"慢慢轉": Scenario({"rpm": 20}, light="day"), "夜燈下": Scenario(light="night", eye="坐著看")}
 R0, L0 = 25.0, 90.0                                    # crank_press.step 是用這組尺寸建的
 
 INPUTS = {
@@ -52,4 +54,5 @@ def scene(p, r):
         Part("crank", deg=p.angle, axis=(0, -1, 0), instead=[Rod((0, 0, 0), r.pin, 12, "#F28C28")], why=r_changed),
         Part("rod", deg=-r.lean, about=(R0, 0, 0), axis=(0, -1, 0), shift=dx(r.pin, (R0, 0, 0)), instead=[Rod(r.pin, wrist, 10, "#3B7DD8")], why=l_changed),
         Part("slider", shift=dx(wrist, (R0 + L0, 0, 0)), instead=[Rod((r.x - 20, 0, 0), (r.x + 20, 0, 0), 20, "#2FA36B")]),
+        Eye("坐著看", (50, -560, 330), (50, 0, 0)),
     ]

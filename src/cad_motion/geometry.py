@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -113,6 +114,21 @@ def _find(cfg: Config, label: str, *fields) -> Material | None:
 def color(cfg: Config, part: str, label: str) -> str:
     m = _find(cfg, label, "color")
     return m.color if m else cfg.parts[part].color
+
+
+def finish(cfg: Config, part: str, label: str) -> str:
+    m = _find(cfg, label, "look")
+    return m.look if m else cfg.parts[part].look
+
+
+def scene_pieces(cfg: Config) -> list[list[Piece]]:
+    """[scene] models 的外形，一項一組。"""
+    parts = {str(i): SimpleNamespace(source=[s]) for i, s in enumerate(cfg.scene.models)}
+    try:
+        P = load_pieces(SimpleNamespace(_dir=cfg._dir, parts=parts)) if parts else []
+    except ConfigError as e:
+        raise ConfigError(str(e).replace("parts.", "scene.models ").replace(".source", "")) from None
+    return [[p for p in P if p.part == k] for k in parts]
 
 
 def combine(items) -> Inertia:

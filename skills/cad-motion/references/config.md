@@ -22,6 +22,7 @@ density = { g_cm3 = 1.27, basis = "assumed", note = "PETG 實心" }
 # mass = { kg = 0.25, basis = "measured" }    # 或寫總重；和 density 都沒有時用 [[materials]]
 com = [0, 61, 1740]                           # 重心；省略＝由 CAD 算。沒有 CAD 又要跑物理時要寫
 color = "#F28C28"
+look = "plastic"                              # 質感：plastic、metal、wood、cloth、ceramic；只影響顯示
 visual = [{ cylinder = [5, 100], at = [0, 0, 50], axis = [0, 0, 1] }]      # 沒有 CAD 時的簡化外形：box = [三邊全長] 或 cylinder = [半徑, 長]
 collision = [                                 # 省略＝不碰撞。軸和孔用關節表示，不要做成碰撞
   { box = [20, 10, 5], at = [0, 0, 0] },
@@ -33,6 +34,7 @@ collision = [                                 # 省略＝不碰撞。軸和孔�
 labels = ["bolt *"]
 g_cm3 = 7.85                                  # 或 kg_each＝每個實體的重量（CAD 畫實心、實際空心時用）
 color = "#7D848C"
+look = "metal"
 basis = "catalog"                             # measured（實測）、catalog（型錄）、assumed（猜的，會列在報告）
 note = "鋼"
 
@@ -127,6 +129,30 @@ reason = "熱熔螺母壓入"
 [view]
 from = [1, 1, 0.5]                            # 從哪個方向看
 background = "#2B2F36"
+
+# ---- 使用情境：只影響顯示和物理模式的道具，不影響求解、極限、干涉 ----
+[scene]
+use = "room"                                  # 打開頁面時用哪個：none、desk（書桌）、room（房間）；畫面上可以換
+light = "day"                                 # day、night
+floor = 0                                     # 房間地板的高度；省略＝機構最低的地方。書桌一定貼著機構最低點
+space = [[-1500, -400], [1500, 3000]]         # 房間範圍 [[x0, y0], [x1, y1]]；省略＝自動
+props = true                                  # 書、杯子、盆栽這些道具；物理模式可以拖、會掉落
+[[scene.models]]                              # 房間裡的家具，用現成的 CAD；當背景，道具會碰到它
+step = "room.step"                            # 寫法同 source（step／stl、labels、scale、rotate、move）
+labels = ["Shelf *"]
+color = "#C4A27A"
+look = "wood"
+setups = ["長桿"]                             # 只在這些組態出現；省略＝都在
+[eyes."坐在床上"]                             # 第一人稱：眼睛在哪、看哪裡、垂直視角（度）。都沒寫時給一個「站在前面」
+at = [0, 2500, 900]
+look = [0, 0, 1700]
+fov = 65
+[scenarios."使用中"]                          # 一鍵切換；有寫的才換，沒寫 eye 就離開第一人稱
+setup = "長桿"
+pose = "收起"
+scene = "room"
+light = "night"
+eye = "坐在床上"
 ```
 
 ## 物理極限怎麼訂

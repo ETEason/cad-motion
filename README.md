@@ -10,6 +10,8 @@
 - 用**滑桿計算頁**調尺寸和位置，馬上看數值、合格範圍、圖表和 3D。
 - 滑桿兩端就是目前的物理極限，會跟著其他滑桿變，不會出現拉得到卻做不到的位置。
 - 游標放在滑桿上可以用**滾輪**調（按住 Shift 一次一小格）；點過滑桿後用方向鍵調，點一下 3D 畫面後方向鍵改成轉視角。說明在游標停在**名稱**上時才出現。
+- **使用情境**：把模型放進書桌或房間（影子、窗光、木紋、可以拖的道具），白天／晚上和常用擺法一鍵切換；背景由程式產生，不用下載素材。
+- **第一人稱視角**：從使用者的眼睛看出去，拖曳轉頭、W A S D 走動、滾輪放大。
 
 不做：應力、磁鐵、流體、軟材質、電子。
 
@@ -29,7 +31,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.5.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.3.0.zip" cad-motion --help
 ```
 
 **下載原始碼**：
@@ -68,6 +70,7 @@ uv run --extra cad cad-motion calc      calc.py                   # 滑桿計算
 
 - 位置、角度、干涉以精確求解器和 CAD 實體為準。MuJoCo 的迴路是軟約束，摩擦多半是假設值，只能看動態。
 - 間隙是 CAD 的理想尺寸，不含列印誤差、孔的鬆動和變形。
+- 使用情境只影響顯示和物理模式的道具，不影響求解、極限和干涉。
 - 只檢查會相對移動的零件，以及設定檔寫的動作順序。
 - STL 沒有曲面，體積和間隙只用網格算；動畫輸出不支援 STL。
 

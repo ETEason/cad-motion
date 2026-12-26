@@ -11,6 +11,8 @@
     scene(p, r) → [Box, Rod, Line, Sheet, Ball, Label, Part]    3D，mm；r.名稱 取 compute 的結果
     PARTS    {名稱: Cad(step=…, labels=[…])}    正式 CAD 模型，由 scene 回傳的 Part(名稱, …) 擺位置
     VIEW     (x, y, z) 從哪個方向看
+    SCENE    Scene(use="room", light="day", floor=0)    使用情境（書桌或房間）
+    SCENARIOS {名稱: Scenario(values={輸入: 數值}, light="night", eye="坐著看")}    一鍵切換
 
 這裡只讀專案檔，不會改它。
 """
@@ -26,8 +28,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 
-from .config import ConfigError
+from .config import ConfigError, Look, Scene
 
 SCHEMA = "cad-motion-params/1"
 
@@ -123,6 +126,8 @@ class Sheet:
     corners: list                           # 依序 3 個以上的點，凸多邊形
     color: str = "#FFFFFF"
     opacity: float | None = None
+    image: str | None = None                # 貼一張圖（螢幕、投影畫面）：相對於計算檔的路徑，或 "sample"＝內建示範影像。
+    #                                         corners 要是 4 點：左下、右下、右上、左上；上下寬不同時用平均寬畫
 
 
 @dataclass(frozen=True)
@@ -138,6 +143,26 @@ class Label:
     at: tuple
 
 
+@dataclass(frozen=True)
+class Eye:
+    """第一人稱的眼睛。scene 回傳它，位置就會跟著滑桿變；不畫出來。"""
+
+    name: str
+    at: tuple
+    look: tuple                             # 進去時看哪裡
+    fov: float = 65.0                       # 垂直視角（度）
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """一鍵切換：有寫的才換。"""
+
+    values: dict = field(default_factory=dict)      # {輸入名稱: 數值}，其他輸入不變
+    scene: str | None = None                # none、desk、room
+    light: str | None = None                # day、night
+    eye: str | None = None                  # Eye 的名稱；省略＝離開第一人稱
+
+
 # ---- 正式 CAD 模型 ----
 @dataclass(frozen=True)
 class Cad:
@@ -149,6 +174,8 @@ class Cad:
     color: str = "#B8BCC2"
     colors: dict = field(default_factory=dict)      # {零件名稱: 顏色}，由前往後第一個符合的算數
     opacity: float | None = None
+    look: str = "plastic"                   # 質感：plastic、metal、wood、cloth、ceramic
+    looks: dict = field(default_factory=dict)       # {零件名稱: 質感}，用法同 colors
     label: str = ""                         # 畫面上叫什麼；省略＝PARTS 的名稱
     scale: float = 1.0                      # 只給 stl：單位不是 mm 時
 
@@ -179,12 +206,12 @@ class Part:
         return R, o + np.array(self.shift, float) - R @ o
 
 
-SHAPES = (Box, Rod, Line, Sheet, Ball, Label, Part)
+SHAPES = (Box, Rod, Line, Sheet, Ball, Label, Part, Eye)
 
 
 def simple(shapes) -> list:
-    """Part 全部換成簡化外形。"""
-    return [q for s in shapes for q in (s.instead if isinstance(s, Part) else [s])]
+    """Part 全部換成簡化外形；Eye 不畫。"""
+    return [q for s in shapes if not isinstance(s, Eye) for q in (s.instead if isinstance(s, Part) else [s])]
 
 
 # ---- 載入 ----
@@ -206,6 +233,8 @@ class Calc:
     scene_fn: object = None
     view: tuple = (1.0, 1.0, 0.5)
     parts: dict[str, Cad] = field(default_factory=dict)
+    place: Scene = field(default_factory=Scene)
+    scenarios: dict[str, Scenario] = field(default_factory=dict)
 
     @property
     def defaults(self) -> dict[str, float]:
@@ -245,12 +274,17 @@ class Calc:
             return []
         out = list(self._call(self.scene_fn, SimpleNamespace(**self.resolve(values)), SimpleNamespace(**result)))
         if bad := [s for s in out if not isinstance(s, SHAPES)]:
-            raise CalcError(f"scene 只能回傳 Box、Rod、Line、Sheet、Ball、Label、Part，不能是 {type(bad[0]).__name__}")
+            raise CalcError(f"scene 只能回傳 Box、Rod、Line、Sheet、Ball、Label、Part、Eye，不能是 {type(bad[0]).__name__}")
         used = [s.name for s in out if isinstance(s, Part)]
         if bad := [n for n in used if n not in self.parts]:
             raise CalcError(f"scene 用了 Part({bad[0]!r})，但 PARTS 沒有這一項")
         if len(set(used)) < len(used):
             raise CalcError(f"scene 裡 Part({next(n for n in used if used.count(n) > 1)!r}) 出現兩次")
+        eyes = [s.name for s in out if isinstance(s, Eye)]
+        if len(set(eyes)) < len(eyes):
+            raise CalcError("scene 裡 Eye 的名稱不能重複")
+        if bad := [s for s in simple(out) if isinstance(s, Sheet) and s.image and len(s.corners) != 4]:
+            raise CalcError(f"Sheet 有 image（{bad[0].image}）時，corners 要剛好 4 點：左下、右下、右上、左上")
         if any(isinstance(q, Part) for q in simple(out)):
             raise CalcError("Part 的 instead 只能放簡化外形，不能再放 Part")
         return out
@@ -268,13 +302,13 @@ class Calc:
             raise ConfigError(str(e).replace("parts.", "PARTS.").replace(".source.", ".")) from None
 
     def cad(self) -> dict[str, list]:
-        """{PARTS 名稱: [(顏色, 頂點, 三角形)]}。"""
+        """{PARTS 名稱: [((顏色, 質感), 頂點, 三角形)]}。"""
         from fnmatch import fnmatchcase
 
         out = {}
         for q in self.pieces():
             c = self.parts[q.part]
-            out.setdefault(q.part, []).append((next((v for k, v in c.colors.items() if fnmatchcase(q.label, k)), c.color), q.v, q.f))
+            out.setdefault(q.part, []).append((tuple(next((v for k, v in d.items() if fnmatchcase(q.label, k)), one) for d, one in ((c.colors, c.color), (c.looks, c.look))), q.v, q.f))
         return out
 
     def problems(self, result) -> dict[str, str]:
@@ -476,6 +510,25 @@ def _problems(m) -> list[str]:
             out.append(f"PARTS.{k}：labels 要是名稱的清單，例如 [\"Arm *\"]")
         elif c.step and c.scale != 1:
             out.append(f"PARTS.{k}：step 檔有單位，不能寫 scale")
+        elif bad := {c.look, *c.looks.values()} - set(get_args(Look)):
+            out.append(f"PARTS.{k}：不認得質感 {'、'.join(map(str, bad))}；有 {'、'.join(get_args(Look))}")
+    place, cases = getattr(m, "SCENE", None), getattr(m, "SCENARIOS", {})
+    if place is not None and not isinstance(place, Scene):
+        out.append("SCENE：要用 Scene(…)")
+    elif place and place.models:
+        out.append("SCENE.models：計算頁的家具寫在 PARTS，再由 scene 回傳 Part")
+    if not isinstance(cases, dict):
+        return [*out, "SCENARIOS：要是 {名稱: Scenario(…)}"]
+    for k, s in cases.items():
+        if not isinstance(s, Scenario):
+            out.append(f"SCENARIOS.{k}：要用 Scenario(…)")
+            continue
+        out += [f"SCENARIOS.{k}.{n}：不認得 {v!r}" for n, v, ok in (("scene", s.scene, ("none", "desk", "room")), ("light", s.light, ("day", "night"))) if v is not None and v not in ok]
+        for n, v in s.values.items():
+            if n not in I:
+                out.append(f"SCENARIOS.{k}.values：沒有輸入「{n}」")
+            elif not _num(v) or not I[n].lo <= v <= I[n].hi:
+                out.append(f"SCENARIOS.{k}.values.{n}：{v!r} 要在 {I[n].lo:g}～{I[n].hi:g}")
     return out
 
 
@@ -502,9 +555,11 @@ def load_calc(path: str | Path) -> Calc:
     if bad := _problems(m):
         raise ConfigError(f"{path.name} 有 {len(bad)} 個錯誤：\n  " + "\n  ".join(bad))
     c = Calc(path, getattr(m, "TITLE", path.stem), m.INPUTS, m.OUTPUTS, m.compute, list(getattr(m, "PLOTS", [])),
-             getattr(m, "scene", None), tuple(getattr(m, "VIEW", (1.0, 1.0, 0.5))), dict(getattr(m, "PARTS", {})))
+             getattr(m, "scene", None), tuple(getattr(m, "VIEW", (1.0, 1.0, 0.5))), dict(getattr(m, "PARTS", {})), getattr(m, "SCENE", None) or Scene(), dict(getattr(m, "SCENARIOS", {})))
     try:
-        c.shapes(c.defaults, c.run(c.defaults))
+        eyes = [s.name for s in c.shapes(c.defaults, c.run(c.defaults)) if isinstance(s, Eye)]
+        if bad := [f"SCENARIOS.{k}.eye：scene 沒有回傳 Eye「{s.eye}」；有的是 {'、'.join(eyes) or '（沒有）'}" for k, s in c.scenarios.items() if s.eye and s.eye not in eyes]:
+            raise ConfigError(f"{path.name} 有 {len(bad)} 個錯誤：\n  " + "\n  ".join(bad))
     except CalcError as e:
         raise ConfigError(f"{path.name}：用預設值就算不出來：{e}") from None
     if t := c.blocked(c.run(c.defaults)):

@@ -3,7 +3,7 @@
 一個普通的 Python 檔。完整可跑的例子：[crank_press/calc.py](../examples/crank_press/calc.py)。
 
 ```python
-from cad_motion.calc import Cad, Input, Output, Part, Plot, Rod           # 3D 另有 Box、Line、Sheet、Ball、Label
+from cad_motion.calc import Cad, Eye, Input, Output, Part, Plot, Rod, Scenario, Scene      # 3D 另有 Box、Line、Sheet、Ball、Label
 
 TITLE = "例子"
 INPUTS = {                                                                # 名稱要能當 Python 變數
@@ -21,14 +21,17 @@ def compute(p):                                                           # 要�
     if p.arm <= 0: raise ValueError("力臂要大於 0")                       # 算不出來就丟 ValueError，畫面會顯示原因
     return {"moment": p.load * p.arm, "reach": p.arm, "tip": (p.arm, 0, 0)}
 
-PARTS = {"arm": Cad(step="arm.step", labels=["Arm *"], label="支臂", color="#F28C28", colors={"bolt *": "#7D848C"}, opacity=None)}   # 或 stl=…, scale=…
+PARTS = {"arm": Cad(step="arm.step", labels=["Arm *"], label="支臂", color="#F28C28", colors={"bolt *": "#7D848C"}, opacity=None, look="wood", looks={"bolt *": "metal"})}   # 或 stl=…, scale=…
 
 def scene(p, r):                                                          # 可省略；mm
     changed = "" if p.arm == 100 else f"力臂改成 {p.arm:g}（模型是 100）"
     return [Part("arm", deg=0, about=(0, 0, 0), axis=(0, 1, 0), shift=(0, 0, 0),    # 從 STEP 裡的位置：先繞 about 轉，再移動 shift
-                 instead=[Rod((0, 0, 0), r.tip, 10, "#F28C28")], why=changed)]
+                 instead=[Rod((0, 0, 0), r.tip, 10, "#F28C28")], why=changed),
+            Eye("坐著看", at=(50, -600, 400), look=r.tip)]                 # 第一人稱的眼睛，會跟著滑桿移動
 
 VIEW = (1, 1, 0.5)                                                        # 從哪個方向看
+SCENE = Scene(use="desk", light="day")                                    # 使用情境：none、desk、room；room 可以加 floor=0、space=((x0, y0), (x1, y1))
+SCENARIOS = {"最重": Scenario({"load": 40}, light="night", eye="坐著看")}   # 一鍵切換：輸入、scene、light、eye，有寫的才換
 ```
 
 - **物理極限一定要寫 `stop=True`**：行程到底、撞到東西、夾不住。只是不理想的（畫質、餘裕偏小）不要寫，讓使用者看得到差多少。
@@ -39,6 +42,6 @@ VIEW = (1, 1, 0.5)                                                        # 從�
 - 圖表預設收起來。它回答「拉這支滑桿，某個數值變多快、離界線多遠」，挑尺寸時才需要；一次一張，數值和滑桿都可以換。
 - `why` 有字：這個零件改畫 `instead`，並在畫面上說明。STEP 檔不存在時，也會自動改畫 `instead`。
 - 同一個 `Part` 名稱在一次 `scene` 裡只能出現一次；沒出現的不顯示。
-- 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width)`、`Sheet(corners, color)`、`Ball(at, r, color)`、`Label(text, at)`。
+- 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width)`、`Sheet(corners, color)`、`Sheet(四個角, image="sample")`（螢幕或投影畫面；也可給圖檔路徑）、`Ball(at, r, color)`、`Label(text, at)`。
 - 命令列：`--print` 只印數值、`--set 名稱=數字 …`、`--export a.json`、`--params a.json`。
 - 畫面匯出的 JSON 存在計算檔旁的 `out/`，不會覆蓋舊檔。

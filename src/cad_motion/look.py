@@ -70,13 +70,43 @@ def smooth(make):
     return made
 
 
-def add_mesh(scene, name, v, f, n, rgb, opacity=None):
-    c = np.array(rgb) / 255
-    c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)               # glTF 的顏色是線性的
+FINISH = {                                # 質感：(粗糙, 金屬)
+    "plastic": (0.6, 0.0), "metal": (0.38, 0.75), "wood": (0.62, 0.0), "planks": (0.55, 0.0), "cloth": (0.95, 0.0), "ceramic": (0.22, 0.0), "leaf": (0.6, 0.0), "wall": (0.95, 0.0),
+}
+
+
+def _linear(rgb):
+    c = np.array(rgb) / 255                                          # glTF 的顏色是線性的
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def _uv(v, n, tile):
+    """依每個面朝哪個方向貼；木紋沿最長的那一邊。"""
+    size, k = np.ptp(v, 0), np.abs(n).argmax(1)
+    uv = np.zeros((len(v), 2))
+    for a in range(3):
+        b, c = sorted((j for j in range(3) if j != a), key=lambda j: -size[j])
+        uv[k == a] = v[k == a][:, [b, c]] / (tile, tile / 2)
+    return uv
+
+
+def add_mesh(scene, name, v, f, n, rgb, opacity=None, finish="plastic", mm=None, tile=600.0, shadow=True, glow=0.0):
+    """finish：FINISH 的一種。有貼圖的（wood、planks、cloth）要給 mm＝以 mm 為單位的頂點，紋路大小才對。"""
+    from . import scenery
+
     see = opacity is not None and opacity < 1
-    mat = PBRMaterial(baseColorFactor=[*c, opacity if see else 1.0], metallicFactor=0.0, roughnessFactor=0.6, alphaMode="BLEND" if see else "OPAQUE")
-    m = trimesh.Trimesh(v.astype(np.float32), f, vertex_normals=n, process=False, visual=trimesh.visual.TextureVisuals(material=mat))
-    return scene.add_mesh_trimesh(name, m, cast_shadow=not see)
+    rough, metal = FINISH[finish]
+    image = {"wood": scenery.wood, "planks": scenery.planks, "cloth": scenery.cloth}.get(finish) if mm is not None else None
+    if finish == "cloth" and tile == 600.0:
+        tile = 80.0
+    c = _linear(rgb)
+    mat = PBRMaterial(baseColorFactor=[*c, opacity if see else 1.0], metallicFactor=metal, roughnessFactor=rough, alphaMode="BLEND" if see else "OPAQUE",
+                      **(dict(baseColorTexture=image()) if image else {}), **(dict(emissiveFactor=list(c * glow)) if glow else {}))
+    uv = None
+    if image:
+        uv = _uv(mm, n, tile) * ((1, 0.5) if finish != "wood" else (1, 1))
+    m = trimesh.Trimesh(v.astype(np.float32), f, vertex_normals=n, process=False, visual=trimesh.visual.TextureVisuals(uv=uv, material=mat))
+    return scene.add_mesh_trimesh(name, m, cast_shadow=shadow and not see)
 
 
 def ink(rgb):

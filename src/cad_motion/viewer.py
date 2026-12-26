@@ -21,11 +21,11 @@ import viser
 from mjviser import ViserMujocoScene
 from mjviser.interaction import _RESUME_SECONDS, Perturbation
 
-from . import look, webpage
+from . import look, scenery, webpage
 from .config import Config, ConfigError
-from .geometry import color, load_pieces
+from .geometry import color, finish, load_pieces, scene_pieces
 from .interference import Route
-from .physics import COLLIDE, STAND_IN, TIMESTEP, VISUAL, Physics
+from .physics import COLLIDE, SCENERY, STAND_IN, TIMESTEP, VISUAL, Physics, _frame
 from .solver import MAX_STEP, LimitError, Mechanism, SolveError
 from .travel import Travel
 from .units import M
@@ -51,6 +51,7 @@ class Drag(Perturbation):
     def __init__(self, server, model):
         super().__init__(server, model)
         self.cad: dict[int, np.ndarray] = {}          # body 編號 → 三角形 (N, 3, 3)，body 座標，m
+        self.props: dict[int, np.ndarray] = {}        # 情境的道具，同上
         self.show_cad = True
 
     def _start(self, data, kind, view, grab, now):
@@ -89,7 +90,7 @@ class Drag(Perturbation):
         o = np.asarray(origin, float) - self.offset
         d = np.asarray(direction, float) / np.linalg.norm(direction)
         best = (point - o) @ d if body else np.inf
-        for b, T in self.cad.items() if self.show_cad else ():
+        for b, T in [*(self.cad.items() if self.show_cad else ()), *self.props.items()]:
             R = data.xmat[b].reshape(3, 3)
             t = _ray(T, (o - data.xpos[b]) @ R, d @ R)
             if t < best:
@@ -130,6 +131,39 @@ def start_server(port: int, label: str) -> viser.ViserServer:
     return server
 
 
+class Eyes:
+    """第一人稱，每個瀏覽器各自進出。兩個頁面共用。"""
+
+    def __init__(self, server, names, events):
+        g = server.gui
+        self.server, self.was = server, {}                # 進去之前的視角
+        self.group = g.add_button_group("第一人稱", [*names, "離開"], hint="從使用者的眼睛看出去。進去後：拖曳＝轉頭，W A S D＝走動，Q E＝蹲低、站高，滾輪＝放大")
+        self.group.on_click(lambda e: events.put(("eye", (e.client, e.target.value))) if e.client else None)
+        self.help = g.add_markdown("第一人稱：**拖曳**轉頭，**W A S D** 走動，**Q E** 高低，**滾輪**放大。", visible=False)
+
+    def go(self, client, eye, M):
+        """eye＝(眼睛, 看哪裡, 視角)；None＝離開。"""
+        k = client.client_id
+        self.was = {i: w for i, w in self.was.items() if i in self.server.get_clients()}
+        if eye is None:
+            if k in self.was:
+                scenery.leave(client, self.was.pop(k))
+        else:
+            if k not in self.was:
+                self.was[k] = scenery.save(client)
+            scenery.enter(client, eye[0], eye[1], M, eye[2])
+        self.help.visible = bool(self.was)
+
+
+def place_gui(server, events, use, light):
+    """選情境和光線的按鈕。"""
+    g = server.gui
+    b = g.add_button_group("情境", list(scenery.PLACES), hint="把模型放進書桌或房間，看實際擺起來的樣子。只影響顯示，不影響計算")
+    b.on_click(lambda e: events.put(("scene", scenery.PLACES[e.target.value])))
+    b = g.add_button_group("光線", list(scenery.LIGHTS), hint="選了情境才有作用")
+    b.on_click(lambda e: events.put(("light", scenery.LIGHTS[e.target.value])))
+
+
 class App:
     def __init__(self, cfg: Config, server: viser.ViserServer, setup: str | None = None):
         self.cfg, self.server = cfg, server
@@ -145,6 +179,8 @@ class App:
         self.typed: dict[str, float] = {}             # 每支滑桿最後一次被使用者改的時間
         self.late = False                             # 有滑桿等著改回極限
         self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
+        self.use, self.sun = cfg.scene.use, cfg.scene.light       # 情境、光線
+        self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
@@ -163,6 +199,9 @@ class App:
             names = list(self.cfg.setups)
             self.setup_dd = g.add_dropdown("組態", names, initial_value=setup or names[0])
             self.setup_dd.on_update(lambda _: self.events.put(("setup", self.setup_dd.value)))
+        if self.cfg.scenarios:
+            b = g.add_button_group("使用情境", list(self.cfg.scenarios))
+            b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
         self.sliders = {}
         for k, d in self.cfg.drives.items():
             slider = d.joint in self.cfg.joints and self.cfg.joints[d.joint].type == "slider"
@@ -181,7 +220,10 @@ class App:
         self.mode.on_update(lambda _: self.events.put(("mode", self.mode.value)))
         self.reset_btn = g.add_button("回到開始物理前的姿勢", visible=False)
         self.reset_btn.on_click(lambda _: self.events.put(("reset", None)))
-        with g.add_folder("畫面"):
+        with g.add_folder("情境和視角"):
+            place_gui(self.server, self.events, self.use, self.sun)
+            self.eyes = Eyes(self.server, list(self.cfg.eyes) or ["站在前面"], self.events)
+        with g.add_folder("畫面", expand_by_default=False):
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", BACKGROUNDS[e.target.value])))
             self.bg = g.add_rgb("自訂背景色", _rgb(self.cfg.view.background))
@@ -194,17 +236,21 @@ class App:
         with g.add_folder("說明", expand_by_default=False):
             g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。滑桿兩端就是目前的物理極限（止擋、行程、零件相碰），會跟著其他滑桿變；滑鼠停在名稱上會說明是什麼擋住的。現在不能動的滑桿不顯示。游標放在滑桿上可以用滾輪調（按住 Shift 一次一小格），點過滑桿後也能用方向鍵；要用方向鍵轉視角，先點一下 3D 畫面。\n\n"
                            "**物理模式**：從目前姿勢放開。按住 Ctrl＋滑鼠右鍵拖零件；加 Shift 改在水平面移動。"
-                           "位置以姿勢模式為準，物理模式的迴路會有小殘差。")
+                           "選了情境時，桌上的書、杯子這些道具也能拖、會掉落。位置以姿勢模式為準，物理模式的迴路會有小殘差。")
         with g.add_folder("假設值", expand_by_default=False):
             g.add_markdown("\n".join(f"- {a}" for a in self.cfg.assumptions()) or "沒有")
         with g.add_folder("物理極限", expand_by_default=False):
             self.limits = g.add_markdown("")
 
     # ---- 模型 ----
-    def load(self, setup):
+    def load(self, setup, pose=None):
+        """pose：換情境時留在原來的姿勢。"""
         self.mech = Mechanism(self.cfg, setup)
         self.exact = Mechanism(self.cfg, setup)        # 物理模式比對用
-        self.phys = Physics(self.mech, self.pieces)
+        self.stage, solid = self._stage()
+        if pose:
+            self.mech.pose = pose
+        self.phys = Physics(self.mech, self.pieces, self.stage, solid)
         name = self.mech.setup_name
         if name not in self.travels:
             self.travels[name] = Travel(self.cfg, setup)
@@ -217,6 +263,7 @@ class App:
         self.pert = self.scene.perturbation = Drag(self.server, self.phys.model)
         self.scene._register_perturbation_handlers()
         self._add_cad()
+        self._add_stage(solid)
         self._shapes()
         self._background()
         self._sync_all()
@@ -224,27 +271,111 @@ class App:
         self.limits.content = "\n".join(f"- {t}" for t in self.mech.limit_table())
         self.status, self.dirty, self.seen = "", True, None
 
+    def _occupied(self):
+        """機構走過每個姿勢、每段動作時佔的範圍（mm）。道具擺在外面，桌面放在最低點下面。"""
+        name = self.mech.setup_name
+        if name not in self.reach:
+            mech = Mechanism(self.cfg, name or None)
+            P = [(q.part, q.v[:: max(1, len(q.v) // 300)]) for q in self.pieces if q.part in mech.parts]
+            for n in mech.parts:                       # 沒有 CAD 的零件用簡化外形
+                for s in self.cfg.parts[n].visual if not any(p == n for p, _ in P) else ():
+                    half = np.array(s.box if s.box else (2 * s.cylinder[0], 2 * s.cylinder[0], s.cylinder[1])) / 2
+                    P.append((n, np.array(s.at) + (np.array(np.meshgrid(*[(-1, 1)] * 3)).reshape(3, -1).T * half) @ _frame(s.axis).as_matrix().T))
+            if not P:
+                P = [(n, mech._at[j][None]) for j in mech.order if j in mech._at for n in (self.cfg.joints[j].child,)]
+            box = []
+
+            def note():
+                for n, v in P:
+                    R, t = mech.pose.parts[n]
+                    w = v @ R.T + t
+                    box.append((w.min(0), w.max(0)))
+            note()
+            home = mech.pose
+            for steps in [*([mech.named(p)] for p in self.cfg.poses), *(m.steps for m in self.cfg.motions.values() if not m.setups or name in m.setups)]:
+                try:
+                    mech.pose = home
+                    route = steps if len(steps) == 1 else Route(self.cfg, name or None, steps).points
+                    for a, b in zip([route[0], *route], route):
+                        for u in np.linspace(0, 1, 7)[1:] if a is not b else (1.0,):
+                            mech.goto(**{k: a.get(k, v) + (v - a.get(k, v)) * u for k, v in b.items()})
+                            note()
+                except (LimitError, SolveError):       # 這個組態做不到的姿勢
+                    continue
+            self.reach[name] = np.min([a for a, _ in box], 0), np.max([b for _, b in box], 0)
+        return self.reach[name]
+
+    def _stage(self):
+        """(擺設, 家具的實體)；沒選情境是 (None, [])。"""
+        if self.use == "none":
+            return None, []
+        c = self.cfg.scene
+        if self.furniture is None:
+            try:
+                self.furniture = scene_pieces(self.cfg)
+            except ConfigError as e:
+                self.furniture = []
+                self.note = f"情境的家具沒有載入：{e}"
+        solid = [q for s, P in zip(c.models, self.furniture) if not s.setups or self.mech.setup_name in s.setups for q in P]
+        lo, hi = self._occupied()
+        return scenery.build(self.use, lo, hi, self._view(), floor=c.floor if self.use == "room" else None, space=c.space if self.use == "room" else None, night=self.sun == "night",
+                             busy=[(q.v.min(0), q.v.max(0)) for q in solid], props=c.props), solid if self.use == "room" else []
+
+    def _add_stage(self, solid):
+        self.props = {}
+        if not self.stage:
+            return
+        drawn = scenery.add(self.server.scene, self.stage, M)
+        for it in self.stage.movable:
+            b = self.phys.model.body(f"scenery {it.name}").id
+            frame, handles = drawn[it.name]
+            for h in handles:
+                self.pert.attach(h)
+            self.props[b] = frame
+            self.pert.props[b] = np.concatenate([m.v[m.f] for m in it.meshes]) * M
+        ids = {id(q) for q in solid}
+        for i, (s, P) in enumerate(zip(self.cfg.scene.models, self.furniture)):
+            if P := [q for q in P if id(q) in ids]:
+                V, F, N, _ = look.join([look.shade(q.v, q.f) for q in P])
+                look.add_mesh(self.server.scene, f"/scenery/家具/{i}", V * M, F, N, _rgb(s.color), finish=s.look, mm=V)
+
+    def _view(self):
+        """從哪個方向看。"""
+        if self.cfg.view.from_:
+            return np.array(self.cfg.view.from_, float)
+        axis = next((self.mech._ax[n] for n in self.mech.moving if self.cfg.joints[n].type == "revolute"), np.array([1.0, 0, 0]))
+        return 3.2 * axis * (1 if axis.sum() >= 0 else -1) + np.array([0.3, 0.6, 0.5])      # 沿第一個轉軸看過去，稍微偏一點
+
+    def _lights(self):
+        if self.stage:
+            scenery.light(self.server.scene, self.stage, self.sun == "night", M)
+        else:
+            look.lights(self.server.scene, self._view())
+
+    def _eye(self, name):
+        if name == "離開":
+            return None
+        if e := self.cfg.eyes.get(name):
+            return e.at, e.look, e.fov
+        return *scenery.standing(self.stage, *self._occupied(), self._view(), self.cfg.scene.floor), scenery.FOV
+
     def _camera(self):
+        self._lights()
         cam = self.server.initial_camera
         cam.fov = np.radians(38)
         moving = [q for q in self.pieces if q.part in self.mech.parts and not self.cfg.parts[q.part].fixed]
         if self.cfg.view.from_ and moving:
             lo, hi = np.min([q.v.min(0) for q in moving], 0) * M, np.max([q.v.max(0) for q in moving], 0) * M
-            d = np.array(self.cfg.view.from_, float)
+            d = self._view()
             d, size = d / np.linalg.norm(d), np.linalg.norm(hi - lo)
             right = np.cross([0, 0, 1.0], d)
             mid = (lo + hi) / 2 + 0.2 * size * right / max(np.linalg.norm(right), 1e-6)     # 模型偏左，不被右邊的面板蓋住
-            cam.look_at, cam.position = tuple(mid), tuple(mid + 1.8 * size * d)
-            return look.lights(self.server.scene, d)
-        # 視角：沿第一個轉軸看過去，稍微偏一點
-        axis = next((self.mech._ax[n] for n in self.mech.moving if self.cfg.joints[n].type == "revolute"), np.array([1.0, 0, 0]))
-        axis = axis * (1 if axis.sum() >= 0 else -1)
+            cam.look_at, cam.position = tuple(mid), tuple(mid + (max(2.6 * size, 0.8) if self.use == "desk" else 1.8 * size) * d)
+            return
         pts = np.array([*self.mech._at.values(), *(l.at for l in self.cfg.loops)]) * M
         mid, size = (pts.min(0) + pts.max(0)) / 2, max(self.mech.length * M, 0.05)
         cam.look_at = tuple(mid)
-        d = 3.2 * axis + np.array([0.3, 0.6, 0.5])
-        cam.position = tuple(mid + size * d)
-        look.lights(self.server.scene, d)
+        cam.position = tuple(mid + size * self._view())
 
     def _add_cad(self):
         """每個零件一個座標框，裡面依顏色各一個網格和輪廓線。"""
@@ -257,14 +388,14 @@ class App:
             frame = self.server.scene.add_frame(f"/cad/{part}", show_axes=False)
             groups, tris = {}, []
             for q in P:
-                groups.setdefault(color(self.cfg, part, q.label), []).append(q)
+                groups.setdefault((color(self.cfg, part, q.label), finish(self.cfg, part, q.label)), []).append(q)
             handles = []
-            for i, (c, Q) in enumerate(groups.items()):
+            for i, ((c, kind), Q) in enumerate(groups.items()):
                 v = np.concatenate([(q.v - self.phys._origin[part]) * M for q in Q])
                 f = np.concatenate([q.f + n for q, n in zip(Q, np.cumsum([0, *(len(q.v) for q in Q)]))])
                 tris.append(v[f])
                 V, F, N, E = look.join([look.shade(q.v - self.phys._origin[part], q.f) for q in Q])
-                h = look.add_mesh(self.server.scene, f"/cad/{part}/{i}", V * M, F, N, _rgb(c))
+                h = look.add_mesh(self.server.scene, f"/cad/{part}/{i}", V * M, F, N, _rgb(c), finish=kind, mm=V)
                 if not self.cfg.parts[part].fixed:
                     self.pert.attach(h)
                 ghost = lambda n=f"/cad/{part}/{i}_ghost", a=(V * M, F, N, _rgb(c)): look.add_mesh(self.server.scene, n, *a, opacity=0.35)
@@ -278,13 +409,14 @@ class App:
         self.pert.show_cad = cad
         for frame, handles in self.cad.values():
             frame.visible = cad
-            for j, (h, _, _, ghost) in enumerate(handles):
+            for j, (h, edge, _, ghost) in enumerate(handles):
+                edge.visible = not self.stage                  # 情境裡有影子和材質，不需要輪廓線；選到的才畫
                 if col and callable(ghost):                    # 半透明的另外做一份，用到才做
                     handles[j] = (*handles[j][:3], ghost())
                 h.visible = not col
                 if not callable(handles[j][3]):
                     handles[j][3].visible = col
-        for group, on in ((STAND_IN, not cad), (VISUAL, True), (COLLIDE, col)):
+        for group, on in ((STAND_IN, not cad), (VISUAL, True), (COLLIDE, col), (SCENERY, False)):
             self.scene.geom_groups_visible[int(group)] = on
         self.scene._sync_visibilities()
 
@@ -352,6 +484,18 @@ class App:
             return self._background(arg)
         if kind == "setup" and arg == self.mech.setup_name:
             return                                     # 程式自己改了下拉選單，不是使用者選的
+        if kind == "eye":
+            return self.eyes.go(arg[0], self._eye(arg[1]), M)
+        if kind == "light":
+            self.sun = arg
+            return self._restage() if self.stage else None
+        if kind == "scene":
+            if arg != self.use:
+                self.use = arg
+                self._restage()
+            return
+        if kind == "scenario":
+            return self._scenario(*arg)
         self.status, self.play, self.queue, self.final = "", None, [], {}
         if kind == "drive":
             self.typed[arg[0]] = time.perf_counter()
@@ -385,6 +529,25 @@ class App:
             self.target[arg[0]] = arg[1]
             self.goal.pop(arg[0], None)
         self.dirty = True
+
+    def _restage(self):
+        """換情境或光線：機構留在原來的姿勢。"""
+        self.play = None
+        self.load(self.mech.setup_name or None, self.mech.pose)
+
+    def _scenario(self, client, name):
+        s = self.cfg.scenarios[name]
+        use, sun, setup = s.scene or self.use, s.light or self.sun, s.setup or self.mech.setup_name
+        if (use, sun, setup) != (self.use, self.sun, self.mech.setup_name):
+            self.use, self.sun = use, sun
+            if setup != self.mech.setup_name:
+                self._switch(setup)
+            else:
+                self._restage()
+        if s.pose:
+            self.handle("pose", s.pose)
+        if client:
+            self.eyes.go(client, self._eye(s.eye or "離開"), M)
 
     def _switch(self, setup):
         self.setup_dd.value = setup
@@ -486,11 +649,14 @@ class App:
             data, sel = self.phys.data, self.pert.pert.select
             with self.server.atomic():
                 self.scene.update_from_mjdata(data)
+                for b, frame in self.props.items():
+                    frame.position, frame.wxyz = data.xpos[b], data.xquat[b]
                 for b, (frame, handles) in self.cad.items():
                     frame.position, frame.wxyz = data.xpos[b], data.xquat[b]
                     if (b == sel) != (b == self.lit):              # 選到的零件輪廓線變亮
                         for _, e, c, _ in handles:
                             look.mark(e, c, b == sel)
+                            e.visible = b == sel or not self.stage
             self.lit = sel
             self.dirty = False
 

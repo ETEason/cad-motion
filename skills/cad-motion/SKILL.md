@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.5.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.3.0.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -77,6 +77,13 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    所以極限和 `stops`、`note` 的原因寫對，畫面就不會出現拉得到卻做不到的位置；不要另外寫死滑桿範圍。
    告訴使用者：游標放在滑桿上可以用滾輪調（Shift 一次一小格）；點一下 3D 畫面後，方向鍵才是轉視角；說明停在名稱上才出現，調的時候不會跳出來。
 
+6. **放進使用情境**（可省略；給人看成品、或要判斷使用時的視線和擺放時才寫）：設定檔加 `[scene]`、`[eyes]`、`[scenarios]`，計算頁用 `SCENE`、`Eye`、`SCENARIOS`。
+   - 桌上的東西用 `desk`，掛在牆上、門上或人會走動的用 `room`；家具有 CAD 就寫 `[[scene.models]]`，不要另外寫程式畫。
+   - `eyes` 寫使用者真的會待的位置（坐著、躺著、站著）；`scenarios` 只做 2～4 個，每個對應一種實際用法。
+   - 情境不影響求解、極限和干涉。道具只有 `view` 的物理模式能拖；計算頁的道具只是擺設。沒寫 `collision` 的零件用凸包碰道具，凹處會被填滿。
+   - 畫面由看網頁那台電腦的 GPU 即時畫，不用事先算圖；物理用執行工具那台的 CPU。
+   - 告訴使用者：按「使用情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，Q E＝高低，滾輪＝放大，按「離開」回來。
+
 `check` 通過不代表設定正確。至少做一項獨立核對：手算、原始碼的公式，或把某個姿勢直接用 CAD 建出來比。
 
 ## 做一頁滑桿計算
@@ -121,5 +128,6 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 一開始就報干涉 | 本來就壓在一起的配合，寫進 `[[clearance.expected]]` 並註明原因；先確認不是模型真的重疊 |
 | 物理模式掉下去穿過止擋 | `stop_model = "contact"` 但沒寫 `collision` |
 | 鋁管太重 | CAD 畫成實心；在 `[[materials]]` 用 `kg_each` 寫實際重量 |
+| 情境畫面不順 | 看網頁的電腦沒開硬體加速，或顯示晶片太舊；情境選「無」就不畫影子和背景 |
 | port 被占用 | 換 `--port`；不要停掉不是自己啟動的服務 |
 | 遠端看不到網頁 | 服務只綁 127.0.0.1；用 VS Code 的 port forwarding 或 `ssh -L` |

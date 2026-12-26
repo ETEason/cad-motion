@@ -97,13 +97,32 @@ def view():
         two, n = p.shot(OUT / "view_120度.png"), p.num("滑塊位置")
         d = int((np.abs(one[100:, :850].astype(int) - two[100:, :850]).max(-1) > 30).sum())
         px = lambda a, b: int((np.abs(a[100:, :850].astype(int) - b[100:, :850]).max(-1) > 30).sum())
+        p.click("畫面")                                              # 展開那一組
         p.p.get_by_label("顯示碰撞形狀").click()
         p.p.wait_for_timeout(1200)
         ghost = p.shot(OUT / "view_碰撞形狀.png")
         p.p.get_by_label("顯示碰撞形狀").click()
         p.p.wait_for_timeout(1200)
         back = p.shot()
-        return [("碰撞形狀", px(two, ghost) > 2000 and px(two, back) < 50, f"打開時 CAD 變半透明（{px(two, ghost)} 像素不同），關掉後回到原樣（差 {px(two, back)}）"),
+        eye, slid, turned, step, up, zoom, home = p.walk("坐著看")
+        arc = 2 * 0.01 * np.cos(np.arctan2(330, 560)) * np.sin(np.radians(abs(turned)) / 2)       # 繞眼前 10 mm 的點轉頭，眼睛該動多少
+        fp = np.linalg.norm(eye - [0.05, -0.56, 0.33]) < 1e-3 and abs(slid - arc) < 1e-4 and turned < -3 and step > 0.2 and abs(up) < 1e-3 and zoom < -3 and home < 1e-3
+        p.p.get_by_label("物理模式").click()                             # 桌上的書可以拖
+        p.p.wait_for_timeout(1200)
+        rest = p.shot()
+        p.drag(300, 230, 60, -120)
+        pull = p.shot(OUT / "view_拖書.png")
+        p.drop()
+        p.p.get_by_label("物理模式").click()
+        p.p.wait_for_timeout(700)
+        p.click("晚上", 1800)
+        night = p.shot(OUT / "view_晚上.png")
+        p.click("無", 1800)
+        bare = p.shot(OUT / "view_沒有情境.png")
+        scene = px(two, rest) < 1500 and px(rest, pull) > 3000 and night[:, :850].mean() < 0.6 * two[:, :850].mean() and (bare[300:700, 20:60] == bare[300, 20]).all() and p.num("滑塊位置") == n
+        return [("第一人稱", bool(fp), f"眼睛在設定的位置；拖曳時位置只動 {slid * 1000:.1f} mm（手算 {arc * 1000:.1f}）、頭轉 {turned:.0f}°；按 W 0.5 秒往前 {step:.2f} m、高度不變；滾輪放大 {-zoom:.0f}°；離開後回到原來的視角"),
+                ("使用情境", bool(scene), f"道具平常不動（{px(two, rest)} 像素），拖得動（{px(rest, pull)}）；晚上變暗；換情境時姿勢不變（滑塊 {p.num('滑塊位置')}）；選「無」回到單色背景"),
+                ("碰撞形狀", px(two, ghost) > 2000 and px(two, back) < 50, f"打開時 CAD 變半透明（{px(two, ghost)} 像素不同），關掉後回到原樣（差 {px(two, back)}）"),
                 ("操作介面", bound(8097) == ["127.0.0.1:8097"] and abs(n - x_of(120)) < 0.01 and d > 2000, f"拉到 120°：滑塊位置 {n}（解析解 {x_of(120):.3f}），畫面有 {d} 像素改變")]
 
 

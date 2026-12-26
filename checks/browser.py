@@ -92,6 +92,35 @@ class Page:
             out.append(" ".join(tip.all_inner_texts()))
         return out
 
+    def cam(self):
+        """(眼睛位置, 看的方向, 視角)，場景座標（viser 根節點把 (x, y, z) 轉成 three.js 的 (-y, z, -x)）。"""
+        c = self.p.evaluate("() => globalThis.__cadCam.now()")
+        at, look = (np.array([-v[2], -v[0], v[1]]) for v in (c["at"], c["look"]))
+        return at, (look - at) / np.linalg.norm(look - at), c["fov"]
+
+    def walk(self, eye):
+        """進第一人稱走一趟：(進去時的位置, 拖曳後位置移動, 頭轉幾度, 按 W 走多遠, 高度變多少, 滾輪後視角變多少, 離開後和原來差多少)。"""
+        was = self.cam()
+        self.click(eye, 900)
+        a = self.cam()
+        self.p.mouse.move(400, 650)
+        self.p.mouse.down()
+        self.p.mouse.move(520, 650, steps=6)
+        self.p.mouse.up()
+        self.p.wait_for_timeout(500)
+        b = self.cam()
+        self.p.keyboard.press("w", delay=500)
+        self.p.wait_for_timeout(500)
+        c = self.cam()
+        self.p.mouse.wheel(0, -300)
+        self.p.wait_for_timeout(400)
+        d = self.cam()
+        self.click("離開", 900)
+        e = self.cam()
+        turned = float(np.degrees(np.arctan2(a[1][1], a[1][0]) - np.arctan2(b[1][1], b[1][0])))
+        step = c[0] - b[0]
+        return a[0], float(np.linalg.norm(b[0] - a[0])), (turned + 180) % 360 - 180, float(step[:2] @ b[1][:2] / np.linalg.norm(b[1][:2])), float(step[2]), d[2] - c[2], float(np.linalg.norm(e[0] - was[0]) + abs(e[2] - was[2]))
+
     def shot(self, path=None):
         b = self.p.screenshot(path=str(path) if path else None)
         return np.array(Image.open(io.BytesIO(b)).convert("RGB"))

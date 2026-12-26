@@ -1,6 +1,6 @@
 {
   "name": "cad-motion",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "description": "機構模擬與計算：封閉連桿求解、全程干涉檢查、物理模擬、滑桿計算頁。搭配 text-to-cad 使用。",
   "author": { "name": "ETEason", "url": "https://github.com/ETEason" },
   "license": "MIT",
