@@ -14,12 +14,14 @@ import queue
 import socket
 import time
 
+import mjviser.scene
 import mujoco
 import numpy as np
 import viser
 from mjviser import ViserMujocoScene
 from mjviser.interaction import _RESUME_SECONDS, Perturbation
 
+from . import look, webpage
 from .config import Config, ConfigError
 from .geometry import color, load_pieces
 from .interference import Route
@@ -35,6 +37,7 @@ MOVE_BUDGET = 0.015                       # 每個畫面最多花幾秒求解，
 NARROW = 0.02                             # 能動的範圍比這個小（度、mm）就當作不能動，不顯示滑桿
 TYPING = 0.8                              # 停止輸入幾秒後，才把超過極限的數字改回來（打 100 時會先經過 1）
 STEP_SECONDS = 3.0                        # 播放動作：每一步幾秒
+mjviser.scene.merge_geoms = look.smooth(mjviser.scene.merge_geoms)
 BACKGROUNDS = {"白": "#FFFFFF", "淺灰": "#DDE3EA", "米色": "#F1EADC", "藍灰": "#5D6E82", "深灰": "#2B2F36", "黑": "#0B0D10"}
 
 
@@ -119,7 +122,8 @@ def start_server(port: int, label: str) -> viser.ViserServer:
             s.bind((HOST, port))
         except OSError:
             raise SystemExit(f"port {port} 已被占用，用 --port 換一個") from None
-    server = viser.ViserServer(host=HOST, port=port, label=label, verbose=False)
+    with webpage.added():
+        server = viser.ViserServer(host=HOST, port=port, label=label, verbose=False)
     if server.get_port() != port or server.get_host() != HOST:
         server.stop()
         raise SystemExit("服務沒有綁在指定的位址，已停止")
@@ -188,7 +192,7 @@ class App:
             self.show_col.on_update(lambda _: self.events.put(("shapes", None)))
         self.table = g.add_markdown("")
         with g.add_folder("說明", expand_by_default=False):
-            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。滑桿兩端就是目前的物理極限（止擋、行程、零件相碰），會跟著其他滑桿變；滑鼠停在名稱上會說明是什麼擋住的。現在不能動的滑桿不顯示。\n\n"
+            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。滑桿兩端就是目前的物理極限（止擋、行程、零件相碰），會跟著其他滑桿變；滑鼠停在名稱上會說明是什麼擋住的。現在不能動的滑桿不顯示。游標放在滑桿上可以用滾輪調（按住 Shift 一次一小格），點過滑桿後也能用方向鍵；要用方向鍵轉視角，先點一下 3D 畫面。\n\n"
                            "**物理模式**：從目前姿勢放開。按住 Ctrl＋滑鼠右鍵拖零件；加 Shift 改在水平面移動。"
                            "位置以姿勢模式為準，物理模式的迴路會有小殘差。")
         with g.add_folder("假設值", expand_by_default=False):
@@ -231,17 +235,19 @@ class App:
             right = np.cross([0, 0, 1.0], d)
             mid = (lo + hi) / 2 + 0.2 * size * right / max(np.linalg.norm(right), 1e-6)     # 模型偏左，不被右邊的面板蓋住
             cam.look_at, cam.position = tuple(mid), tuple(mid + 1.8 * size * d)
-            return
+            return look.lights(self.server.scene, d)
         # 視角：沿第一個轉軸看過去，稍微偏一點
         axis = next((self.mech._ax[n] for n in self.mech.moving if self.cfg.joints[n].type == "revolute"), np.array([1.0, 0, 0]))
         axis = axis * (1 if axis.sum() >= 0 else -1)
         pts = np.array([*self.mech._at.values(), *(l.at for l in self.cfg.loops)]) * M
         mid, size = (pts.min(0) + pts.max(0)) / 2, max(self.mech.length * M, 0.05)
         cam.look_at = tuple(mid)
-        cam.position = tuple(mid + size * (3.2 * axis + np.array([0.3, 0.6, 0.5])))
+        d = 3.2 * axis + np.array([0.3, 0.6, 0.5])
+        cam.position = tuple(mid + size * d)
+        look.lights(self.server.scene, d)
 
     def _add_cad(self):
-        """每個零件一個座標框，裡面依顏色各一個網格。稜線不共用頂點，所以邊看起來是銳利的。"""
+        """每個零件一個座標框，裡面依顏色各一個網格和輪廓線。"""
         self.cad, self.lit = {}, 0
         for part in self.mech.parts:
             P = [q for q in self.pieces if q.part == part]
@@ -257,10 +263,12 @@ class App:
                 v = np.concatenate([(q.v - self.phys._origin[part]) * M for q in Q])
                 f = np.concatenate([q.f + n for q, n in zip(Q, np.cumsum([0, *(len(q.v) for q in Q)]))])
                 tris.append(v[f])
-                h = self.server.scene.add_mesh_simple(f"/cad/{part}/{i}", v.astype(np.float32), f.astype(np.uint32), color=_rgb(c))
+                V, F, N, E = look.join([look.shade(q.v - self.phys._origin[part], q.f) for q in Q])
+                h = look.add_mesh(self.server.scene, f"/cad/{part}/{i}", V * M, F, N, _rgb(c))
                 if not self.cfg.parts[part].fixed:
                     self.pert.attach(h)
-                handles.append((h, _rgb(c)))
+                ghost = lambda n=f"/cad/{part}/{i}_ghost", a=(V * M, F, N, _rgb(c)): look.add_mesh(self.server.scene, n, *a, opacity=0.35)
+                handles.append((h, look.add_edges(self.server.scene, f"/cad/{part}/{i}_edge", E * M, _rgb(c)), _rgb(c), ghost))
             self.cad[b] = (frame, handles)
             self.pert.cad[b] = np.concatenate(tris)
 
@@ -270,8 +278,12 @@ class App:
         self.pert.show_cad = cad
         for frame, handles in self.cad.values():
             frame.visible = cad
-            for h, _ in handles:
-                h.opacity = 0.35 if col else None
+            for j, (h, _, _, ghost) in enumerate(handles):
+                if col and callable(ghost):                    # 半透明的另外做一份，用到才做
+                    handles[j] = (*handles[j][:3], ghost())
+                h.visible = not col
+                if not callable(handles[j][3]):
+                    handles[j][3].visible = col
         for group, on in ((STAND_IN, not cad), (VISUAL, True), (COLLIDE, col)):
             self.scene.geom_groups_visible[int(group)] = on
         self.scene._sync_visibilities()
@@ -476,9 +488,9 @@ class App:
                 self.scene.update_from_mjdata(data)
                 for b, (frame, handles) in self.cad.items():
                     frame.position, frame.wxyz = data.xpos[b], data.xquat[b]
-                    if (b == sel) != (b == self.lit):              # 選到的零件變亮
-                        for h, c in handles:
-                            h.color = tuple(int(x + 0.45 * (255 - x)) for x in c) if b == sel else c
+                    if (b == sel) != (b == self.lit):              # 選到的零件輪廓線變亮
+                        for _, e, c, _ in handles:
+                            look.mark(e, c, b == sel)
             self.lit = sel
             self.dirty = False
 

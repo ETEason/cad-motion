@@ -9,6 +9,7 @@
 - 在瀏覽器裡用真實 CAD 外形操作、播放動作，或輸出成 CAD Viewer 動畫；
 - 用**滑桿計算頁**調尺寸和位置，馬上看數值、合格範圍、圖表和 3D。
 - 滑桿兩端就是目前的物理極限，會跟著其他滑桿變，不會出現拉得到卻做不到的位置。
+- 游標放在滑桿上可以用**滾輪**調（按住 Shift 一次一小格）；點過滑桿後用方向鍵調，點一下 3D 畫面後方向鍵改成轉視角。
 
 不做：應力、磁鐵、流體、軟材質、電子。
 
@@ -28,7 +29,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.3.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.4.zip" cad-motion --help
 ```
 
 **下載原始碼**：

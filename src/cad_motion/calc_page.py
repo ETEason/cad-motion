@@ -9,6 +9,7 @@ import time
 import numpy as np
 from viser import uplot
 
+from . import look
 from .calc import Ball, Box, Calc, CalcError, Label, Line, Part, Plot, Rod, Sheet, simple
 from .config import ConfigError
 from .viewer import BACKGROUNDS, HOST, TYPING, _rgb, start_server
@@ -202,7 +203,7 @@ class Page:
                 print(self.note, flush=True)
         self._build()
         self._bounds(self.start)                          # 先算好再顯示，不會出現拉不到的範圍
-        self._background(_rgb(BACKGROUNDS["淺灰"]))
+        self._background(_rgb(BACKGROUNDS["深灰"]))
         self._camera()
         self._add_cad()
 
@@ -255,7 +256,7 @@ class Page:
         self.chart.gui.axes = self.chart.axes(self.dark)
 
     def _add_cad(self):
-        """每個 Part 一個座標框，裡面依顏色各一個網格；之後只移動座標框，不重送網格。"""
+        """每個 Part 一個座標框，裡面依顏色各一個網格和輪廓線；之後只移動座標框，不重送網格。"""
         self.frames = {}
         for name, pieces in self.cad.items():
             self.frames[name] = self.server.scene.add_frame(f"/cad/{name}", show_axes=False, visible=False)
@@ -263,9 +264,10 @@ class Page:
             for color, v, f in pieces:
                 groups.setdefault(color, []).append((v, f))
             for i, (color, Q) in enumerate(groups.items()):
-                start = np.cumsum([0, *(len(v) for v, _ in Q)])
-                self.server.scene.add_mesh_simple(f"/cad/{name}/{i}", (np.concatenate([v for v, _ in Q]) * self.unit).astype(np.float32),
-                                                  np.concatenate([f + n for (_, f), n in zip(Q, start)]).astype(np.uint32), color=_rgb(color), opacity=self.c.parts[name].opacity)
+                v, f, n, e = look.join([look.shade(v, f) for v, f in Q])
+                see = self.c.parts[name].opacity
+                look.add_mesh(self.server.scene, f"/cad/{name}/{i}", v * self.unit, f, n, _rgb(color), see)
+                look.add_edges(self.server.scene, f"/cad/{name}/{i}_edge", e * self.unit, _rgb(color))
 
     def _place(self, shapes):
         """擺好用得上的正式模型，回傳還要用簡化外形畫的。"""
@@ -306,6 +308,7 @@ class Page:
         cam = self.server.initial_camera
         cam.fov = np.radians(38)
         cam.look_at, cam.position = tuple(mid), tuple(mid + 1.9 * size * d)
+        look.lights(self.server.scene, d)
 
     # ---- 事件 ----
     def handle(self, kind, arg):

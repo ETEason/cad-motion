@@ -126,7 +126,7 @@ reason = "熱熔螺母壓入"
 
 [view]
 from = [1, 1, 0.5]                            # 從哪個方向看
-background = "#DDE3EA"
+background = "#2B2F36"
 ```
 
 ## 物理極限怎麼訂

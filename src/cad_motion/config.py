@@ -298,7 +298,7 @@ class View(_Strict):
     """操作介面的起始畫面。"""
 
     from_: Vec3 | None = Field(None, alias="from")          # 從哪個方向看過來；省略＝沿第一個轉軸看
-    background: str = Field("#DDE3EA", pattern=r"^#[0-9A-Fa-f]{6}$")
+    background: str = Field("#2B2F36", pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
 class Config(_Strict):

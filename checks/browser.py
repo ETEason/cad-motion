@@ -30,11 +30,14 @@ class Page:
         self.p.get_by_text(label, exact=True).filter(visible=True).first.click()
         self.p.wait_for_timeout(wait)
 
-    def ends(self, label):
-        """滑桿的兩端：和標籤最近的那支。"""
+    def slider(self, label):
+        """和標籤最近的那支滑桿。"""
         y = self.p.get_by_text(label).filter(visible=True).first.bounding_box()["y"]
         s = self.p.get_by_role("slider")
-        e = min((s.nth(i) for i in range(s.count())), key=lambda e: abs(e.bounding_box()["y"] - y))
+        return min((s.nth(i) for i in range(s.count())), key=lambda e: abs(e.bounding_box()["y"] - y))
+
+    def ends(self, label):
+        e = self.slider(label)
         return tuple(float(e.get_attribute(f"aria-value{k}")) for k in ("min", "max"))
 
     def box(self, label):
@@ -51,6 +54,33 @@ class Page:
         self.p.keyboard.type(str(v))
         e.press("Enter")
         self.p.wait_for_timeout(wait)
+
+    def wheel(self, label, n, fine=True):
+        """游標放在滑桿上轉滾輪 n 格（正的往上）；fine＝按住 Shift，一次一小格。回傳數字框的值。"""
+        b = self.slider(label).bounding_box()
+        self.p.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+        if fine:
+            self.p.keyboard.down("Shift")
+        for _ in range(abs(n)):
+            self.p.mouse.wheel(0, -100 if n > 0 else 100)
+            self.p.wait_for_timeout(120)
+        if fine:
+            self.p.keyboard.up("Shift")
+        self.p.wait_for_timeout(900)
+        return float(self.box(label).input_value())
+
+    def keys(self, label):
+        """方向鍵：(選了滑桿時數值變多少, 3D 畫面變了幾個像素, 點過 3D 畫面後數值變多少, 3D 畫面變了幾個像素)。要挑不會讓模型動的滑桿。"""
+        val, view = lambda: float(self.box(label).input_value()), lambda: self.shot()[120:, :850].astype(int)
+        out = []
+        for ready in (lambda: self.slider(label).focus(), lambda: self.p.mouse.click(300, 700)):
+            ready()
+            self.p.wait_for_timeout(300)
+            v, a = val(), view()
+            self.p.keyboard.press("ArrowRight", delay=400)
+            self.p.wait_for_timeout(900)
+            out += [round(val() - v, 6), int((np.abs(view() - a).max(-1) > 30).sum())]
+        return out
 
     def shot(self, path=None):
         b = self.p.screenshot(path=str(path) if path else None)

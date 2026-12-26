@@ -96,7 +96,15 @@ def view():
         p.drive("曲柄（度）", 120)
         two, n = p.shot(OUT / "view_120度.png"), p.num("滑塊位置")
         d = int((np.abs(one[100:, :850].astype(int) - two[100:, :850]).max(-1) > 30).sum())
-        return [("操作介面", bound(8097) == ["127.0.0.1:8097"] and abs(n - x_of(120)) < 0.01 and d > 2000, f"拉到 120°：滑塊位置 {n}（解析解 {x_of(120):.3f}），畫面有 {d} 像素改變")]
+        px = lambda a, b: int((np.abs(a[100:, :850].astype(int) - b[100:, :850]).max(-1) > 30).sum())
+        p.p.get_by_label("顯示碰撞形狀").click()
+        p.p.wait_for_timeout(1200)
+        ghost = p.shot(OUT / "view_碰撞形狀.png")
+        p.p.get_by_label("顯示碰撞形狀").click()
+        p.p.wait_for_timeout(1200)
+        back = p.shot()
+        return [("碰撞形狀", px(two, ghost) > 2000 and px(two, back) < 50, f"打開時 CAD 變半透明（{px(two, ghost)} 像素不同），關掉後回到原樣（差 {px(two, back)}）"),
+                ("操作介面", bound(8097) == ["127.0.0.1:8097"] and abs(n - x_of(120)) < 0.01 and d > 2000, f"拉到 120°：滑塊位置 {n}（解析解 {x_of(120):.3f}），畫面有 {d} 像素改變")]
 
 
 def calc():
@@ -104,11 +112,16 @@ def calc():
         p.drive("曲柄角度（度）", 120)
         p.shot(OUT / "calc_正式模型.png")
         n = p.num("滑塊位置")
+        spin = [p.wheel("轉速（rpm）", 3), p.wheel("轉速（rpm）", -1), p.wheel("轉速（rpm）", 90, fine=False)]
+        p.wheel("轉速（rpm）", -3)                                      # 離開上限，方向鍵才有得加
+        keys = p.keys("轉速（rpm）")
         e = p.ends("連桿長（mm）")
         p.drive("連桿長（mm）", 120)
         t = p.text()
         p.shot(OUT / "calc_改尺寸.png")
-        return [("計算頁", bound(8098) == ["127.0.0.1:8098"] and abs(n - x_of(120)) <= 0.051 and "連桿長改成 120（模型是 90）：連桿" in t and e == (45, 150), f"120° 時滑塊位置 {n}；改連桿長後，連桿改畫簡化外形並說明")]
+        return [("計算頁", bound(8098) == ["127.0.0.1:8098"] and abs(n - x_of(120)) <= 0.051 and "連桿長改成 120（模型是 90）：連桿" in t and e == (45, 150), f"120° 時滑塊位置 {n}；改連桿長後，連桿改畫簡化外形並說明"),
+                ("滾輪調滑桿", spin[1] < spin[0] and spin[0] > 60 and spin[2] == p.ends("轉速（rpm）")[1], f"轉速 60 往上 3 格 {spin[0]:g}、往下 1 格 {spin[1]:g}、一直往上停在 {spin[2]:g}"),
+                ("方向鍵只調滑桿", keys[0] > 0 and keys[1] == 0 and keys[2] == 0 and keys[3] > 2000, f"選了滑桿：數值 +{keys[0]:g}，3D 畫面改變 {keys[1]} 像素；點過 3D 畫面：數值不變，視角轉動（{keys[3]} 像素）")]
 
 
 if __name__ == "__main__":
