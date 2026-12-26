@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.4.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.2.5.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -75,7 +75,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    ```
    滑桿兩端會自動等於**目前**的物理極限，跟著其他滑桿即時變；現在不能動的滑桿不顯示，下面寫原因。
    所以極限和 `stops`、`note` 的原因寫對，畫面就不會出現拉得到卻做不到的位置；不要另外寫死滑桿範圍。
-   告訴使用者：游標放在滑桿上可以用滾輪調（Shift 一次一小格）；點一下 3D 畫面後，方向鍵才是轉視角。
+   告訴使用者：游標放在滑桿上可以用滾輪調（Shift 一次一小格）；點一下 3D 畫面後，方向鍵才是轉視角；說明停在名稱上才出現，調的時候不會跳出來。
 
 `check` 通過不代表設定正確。至少做一項獨立核對：手算、原始碼的公式，或把某個姿勢直接用 CAD 建出來比。
 

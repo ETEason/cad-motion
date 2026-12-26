@@ -1,4 +1,4 @@
-"""加在 viser 網頁裡的一小段程式：滾輪調滑桿、方向鍵不再同時轉動 3D 視角、曲面保留算好的法向量。
+"""加在 viser 網頁裡的一小段程式：滾輪調滑桿、方向鍵不再同時轉動 3D 視角、提示指到名稱才顯示、曲面保留算好的法向量。
 
 viser 的 3D 視角監聽整頁的方向鍵，只避開文字框，沒有避開滑桿；滑桿也不支援滾輪。
 這裡只在送出網頁時插入 <script>（viser 自己輸出單檔網頁也是這樣插），不改 viser 安裝的檔案。
@@ -6,6 +6,7 @@ viser 的 3D 視角監聽整頁的方向鍵，只避開文字框，沒有避開�
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -70,9 +71,22 @@ SCRIPT = r"""
 """
 
 
-# viser 讀進 GLB 後一律重算法向量，圓面會有條紋。已經有法向量的就保留。
+# 網頁解壓後、執行前改的幾處（JS 正規式, 換成什麼）。viser 改版後找不到就維持原樣。
+V, J = r"([\w$]+)", r"\(0,([\w$]+)\.jsx\)"
+PATCHES = [
+    # 讀進 GLB 後一律重算法向量，圓面會有條紋。已經有法向量的就保留
+    (V + r"\.geometry\.computeVertexNormals\(\)", "($1.geometry.attributes.normal||$1.geometry.computeVertexNormals())"),
+    # 提示原本掛在滑桿、數字框上，調的時候會跳出來。有名稱的欄位改成指到名稱才顯示：
+    # 欄位這邊不掛，把提示交給名稱那一格（$1 提示、$8 名稱、$4 viser 的 Tooltip、$9 畫名稱的元件）
+    (V + r"!=null&&\(" + V + "=" + J + r"\(" + V + r",(\{zIndex:100,label:\1,[^{}]*\{[^{}]*\}[^{}]*disabled:([\w$]+),)(children:.{0,60}?\)\}\)\)),([\w$]+)!==void 0&&\(\2=\(0,\3\.jsx\)\(([\w$]+),\{",
+     "$1!=null&&!$8&&($2=(0,$3.jsx)($4,$5$7,$8!==void 0&&($2=(0,$3.jsx)($9,{tip:$1!=null&&(c=>(0,$3.jsx)($4,$5children:c})),"),
+    (J + r"\(`label`,\{htmlFor:" + V + r"\.uuid,", "((t,p)=>$2.tip?$2.tip((0,$1.jsx)(t,p)):(0,$1.jsx)(t,p))(`label`,{htmlFor:$2.uuid,"),
+    # 勾選框自己掛提示，也改成交給名稱
+    (V + r"!=null&&\(" + V + "=" + J + r"\([\w$]+,\{zIndex:100,label:\1,.{0,120}?`inline-block`\},children:\2\}\)\}\)\),\(0,\3\.jsx\)\(([\w$]+),\{uuid:",
+     "(0,$3.jsx)($4,{hint:$1,uuid:"),
+]
 UNPACK = b"const code=td.decode(heap.subarray(up+ss,up+sz));"
-KEEP = UNPACK[:-1] + rb".replace(/([\w$]+)\.geometry\.computeVertexNormals\(\)/g,'($1.geometry.attributes.normal||$1.geometry.computeVertexNormals())');"
+KEEP = UNPACK[:-1] + "".join(f".replace(/{a}/g,{json.dumps(b)})" for a, b in PATCHES).encode() + b";"
 
 
 class _Page(type(Path())):
@@ -82,7 +96,7 @@ class _Page(type(Path())):
         data = super().read_bytes()
         if self.name != "index.html":
             return data
-        data = data.replace(UNPACK, KEEP)                     # viser 改版後找不到就維持原樣，只是有條紋
+        data = data.replace(UNPACK, KEEP)                     # viser 改版後找不到就維持原樣
         i = data.rindex(b"</head>")
         return data[:i] + b"<script>" + SCRIPT.encode() + b"</script>" + data[i:]
 

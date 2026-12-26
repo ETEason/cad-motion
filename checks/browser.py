@@ -82,6 +82,16 @@ class Page:
             out += [round(val() - v, 6), int((np.abs(view() - a).max(-1) > 30).sum())]
         return out
 
+    def tips(self, label):
+        """提示文字：(游標停在滑桿上, 停在數字框上, 停在名稱上, 離開名稱回到滑桿上)；沒有出現是空字串。"""
+        tip, out = self.p.locator("[role=tooltip]").filter(visible=True), []
+        for e in (self.slider(label), self.box(label), self.p.get_by_text(label).filter(visible=True).first, self.slider(label)):
+            b = e.bounding_box()
+            self.p.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=5)
+            self.p.wait_for_timeout(1300)
+            out.append(" ".join(tip.all_inner_texts()))
+        return out
+
     def shot(self, path=None):
         b = self.p.screenshot(path=str(path) if path else None)
         return np.array(Image.open(io.BytesIO(b)).convert("RGB"))

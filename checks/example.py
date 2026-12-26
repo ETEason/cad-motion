@@ -115,13 +115,15 @@ def calc():
         spin = [p.wheel("轉速（rpm）", 3), p.wheel("轉速（rpm）", -1), p.wheel("轉速（rpm）", 90, fine=False)]
         p.wheel("轉速（rpm）", -3)                                      # 離開上限，方向鍵才有得加
         keys = p.keys("轉速（rpm）")
+        tips = p.tips("連桿長（mm）")
         e = p.ends("連桿長（mm）")
         p.drive("連桿長（mm）", 120)
         t = p.text()
         p.shot(OUT / "calc_改尺寸.png")
         return [("計算頁", bound(8098) == ["127.0.0.1:8098"] and abs(n - x_of(120)) <= 0.051 and "連桿長改成 120（模型是 90）：連桿" in t and e == (45, 150), f"120° 時滑塊位置 {n}；改連桿長後，連桿改畫簡化外形並說明"),
                 ("滾輪調滑桿", spin[1] < spin[0] and spin[0] > 60 and spin[2] == p.ends("轉速（rpm）")[1], f"轉速 60 往上 3 格 {spin[0]:g}、往下 1 格 {spin[1]:g}、一直往上停在 {spin[2]:g}"),
-                ("方向鍵只調滑桿", keys[0] > 0 and keys[1] == 0 and keys[2] == 0 and keys[3] > 2000, f"選了滑桿：數值 +{keys[0]:g}，3D 畫面改變 {keys[1]} 像素；點過 3D 畫面：數值不變，視角轉動（{keys[3]} 像素）")]
+                ("方向鍵只調滑桿", keys[0] > 0 and keys[1] == 0 and keys[2] == 0 and keys[3] > 2000, f"選了滑桿：數值 +{keys[0]:g}，3D 畫面改變 {keys[1]} 像素；點過 3D 畫面：數值不變，視角轉動（{keys[3]} 像素）"),
+                ("提示只在名稱上", not (tips[0] or tips[1] or tips[3]) and tips[2].startswith("預設 90"), f"停在滑桿、數字框上：{[t for t in (tips[0], tips[1], tips[3]) if t] or '沒有提示'}；停在名稱上：「{tips[2]}」")]
 
 
 if __name__ == "__main__":
