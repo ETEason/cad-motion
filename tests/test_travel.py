@@ -168,6 +168,11 @@ def test_calc_page_shows_only_possible_values(make, server, monkeypatch):
     p.tick()
     assert p.sliders["c"].value == p.good["c"] and "到物理極限了" in p.status.content
     settle()
+    p.sliders["c"].value = 4.0
+    settle()
+    p.sliders["c"].value = p.sliders["c"].max                             # 拉到底不洗版，原因在提示裡
+    settle()
+    assert p.status.content.startswith("✓") and "再大會卡住" not in p.status.content and "再大會卡住" in p.sliders["c"].hint
     p._set(c.defaults)
     settle()
     assert p.sliders["c"].max == pytest.approx(finish(c.travel("c", c.defaults))[1])

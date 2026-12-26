@@ -230,7 +230,7 @@ class Page:
         with g.add_folder("要顯示哪些參數", expand_by_default=False):
             b = g.add_button_group("一次選", ["重點", "全部"] if keys else ["全部", "都不選"])
             b.on_click(lambda e: self.events.put(("pick", {"重點": keys, "全部": list(self.c.outputs), "都不選": []}[e.target.value])))
-            self.picks = {k: g.add_checkbox(o.label, not keys or o.key, hint=o.group) for k, o in self.c.outputs.items()}
+            self.picks = {k: g.add_checkbox(o.label, not keys or o.key, hint="。".join(t for t in (o.group, o.about) if t)) for k, o in self.c.outputs.items()}
         with g.add_folder("參數檔", expand_by_default=False):
             g.add_button("匯出 JSON（存在專案的 out/）").on_click(put("save", None))
             g.add_button("下載 JSON 到瀏覽器").on_click(lambda e: self.events.put(("download", e.client)))
@@ -433,16 +433,12 @@ class Page:
         self._say()
 
     def _say(self):
-        """合格與否、頂著什麼極限、哪些不能動。"""
+        """合格與否、哪些不能動。滑桿兩端的原因寫在滑桿的提示裡，不列出來。"""
         if not getattr(self, "result", None):
             return
         bad, name = self.c.problems(self.result), lambda k: self.c.inputs[k].label
         text = f"⛔ **到物理極限了，實體過不去**：{self.stop}\n\n" if self.stop else ""
         text += "✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items())
-        at = [f"{name(k)} {side} {end:g} {self.c.inputs[k].unit}（{w}）" for k, (lo, hi, a, b) in self.ends.items() if hi > lo
-              for side, end, w in (("最少", lo, a), ("最多", hi, b)) if w and not self.c.inputs[k].switch and abs(self.good[k] - end) < 1e-9]
-        if at and not self.stop:
-            text += "\n\n頂著極限：" + "；".join(at)
         if stuck := [f"{name(k)}（{'；'.join(dict.fromkeys(w for w in (a, b) if w))}）" for k, (lo, hi, a, b) in self.ends.items() if not hi > lo]:
             text += "\n\n現在不能動：" + "；".join(stuck)
         if text != self.status.content:

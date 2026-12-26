@@ -73,6 +73,7 @@ class Output:
     group: str = "結果"
     note: str = ""                          # 超出範圍時顯示的原因
     stop: bool = False                      # lo、hi 是物理極限：實體過不去，滑桿停在極限
+    about: str = ""                         # 說明這個數字是什麼；名稱寫短，細節放這裡，滑鼠停在勾選清單上會顯示
     key: bool = False                       # 重點：畫面上預設顯示；都沒標就全部顯示
 
     def problem(self, v: float) -> str:

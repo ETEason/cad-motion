@@ -502,8 +502,6 @@ class App:
             rows = [f"| {m.label or n} | {v[n]:.2f}{u(m)} |" for n, m in self.cfg.measures.items() if n in v]
             head = "| 精確解 | 數值 |\n|---|---|\n"
             tail = f"\n\n封閉誤差 {self.mech.pose.closure:.1e} mm"
-        if not self.status.startswith("⛔") and (stop := (self.mech.touching(q, 0.1) if self.physics_on else self.mech.touching())):
-            tail += "\n\n頂著極限：" + "；".join(stop[:4])
         if self.stuck and not self.physics_on:
             tail += "\n\n現在不能動：" + "；".join(self.stuck)
         text = head + "\n".join(rows) + tail + "".join(f"\n\n{x}" for x in (self.status, self.note) if x)
