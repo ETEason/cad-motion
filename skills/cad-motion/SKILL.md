@@ -1,6 +1,6 @@
 ---
 name: cad-motion
-description: 機構模擬與計算（mechanism simulation）。CAD 專案裡有會動的零件，要算封閉連桿（四連桿、曲柄滑塊、X 連桿、支撐桿）的位置，檢查整段動作有沒有干涉和最小間隙，看重力、摩擦、止擋下會怎麼動，把封閉機構做成 CAD Viewer 動畫，或做一頁滑桿調尺寸看數值、圖表和 3D 時使用。輸入是 STEP／STL 加一份 mechanism.toml 或 calc.py。單純的門、抽屜、齒輪轉動用 cadgen 內建關節即可，不需要這個。
+description: 機構模擬與計算（mechanism simulation）。CAD 專案裡有會動的零件，要算封閉連桿（四連桿、曲柄滑塊、X 連桿、支撐桿）的位置，檢查整段動作有沒有干涉和最小間隙，看重力、摩擦、止擋下會怎麼動，把封閉機構做成 CAD Viewer 動畫，或做一頁滑桿調尺寸看數值、圖表和 3D 時使用；模型改過、要更新這些結果時也用。輸入是 STEP／STL 加一份 mechanism.toml 或 calc.py。單純的門、抽屜、齒輪轉動用 cadgen 內建關節即可，不需要這個。
 license: MIT
 ---
 
@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.2.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.5.0.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -41,7 +41,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 | 4. 查整段動作 | `clearance`、`animate` | 沒有干涉，間隙夠 |
 | 5. 給使用者操作 | `view` | 滑桿兩端和原因看過一遍 |
 | 6. 調尺寸 | `calc` | 使用者決定數字 |
-| 7. 改回模型 | cad skill 改原始碼重建 | 重跑 2～4 |
+| 7. 改回模型 | cad skill 改原始碼重建，再跑 `update` | 結束碼 0：轉軸沒變，極限、干涉、動畫都重做過 |
 | 8. 出圖或列印 | 有裝的話用 engineering-drawing、dfam-check、gcode 等 skill | — |
 
 只需要其中幾步就只做那幾步。沒有封閉迴路或會動的零件時，跳過 2～5。
@@ -60,7 +60,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    - 重量寫 `[[materials]]` 的密度，由 CAD 體積算。量過的標 `basis = "measured"`，猜的標 `"assumed"`。
 3. **檢查**，有錯先照訊息改（會指出零件和欄位）：
    ```bash
-   cad-motion check mechanism.toml       # 名稱對不對得上、能不能求解、重量、假設值、漏掉的零件
+   cad-motion check mechanism.toml       # 名稱、轉軸和 CAD 的孔對不對得上、能不能求解、重量、假設值、漏掉的零件
    cad-motion limits mechanism.toml      # 用 CAD 找每個驅動真的會碰到東西的位置，核對寫的極限；結束碼 2＝極限太寬
    cad-motion solve mechanism.toml       # 印出整段範圍的量測值；拿幾個點和手算或原始碼比
    ```
@@ -89,6 +89,29 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 **畫面上的名稱要短**，像一般 App：按鈕、情境、眼睛、滑桿 2～5 個字（「觀影」「開燈」「重設」），不寫句子、不寫操作說明；分組已經說過的不重複；單位寫 `°`、`mm`；細節放 `note`、`about`，游標停在名稱上才看得到。
 
 `check` 通過不代表設定正確。至少做一項獨立核對：手算、原始碼的公式，或把某個姿勢直接用 CAD 建出來比。
+
+## 模型改過之後
+
+先重建 STEP（檔名和零件名稱不變），再跑一次：
+
+```bash
+cad-motion update mechanism.toml              # 比對零件和轉軸，再重做極限、干涉、動畫
+cad-motion update mechanism.toml --watch      # 一直開著：STEP 或設定檔一存檔就重做（在背景執行）
+```
+
+第一次跑會記下目前的模型（`out/update.json`），所以設定做好、檢查過就先跑一次。沒有變動時不重做。大的組合件要好幾分鐘，可以用 `--motion`、`--setup` 縮小範圍，但最後要完整跑一次。
+
+| 結束碼 | 意思 | 做法 |
+|---|---|---|
+| 0 | 沒問題 | 回報改了哪些零件、間隙變小的地方 |
+| 1 | 設定或檔案有錯 | 照訊息改；零件改名時會列出最接近的名稱 |
+| 2 | 有干涉、極限太寬，或有新零件沒歸類 | 動畫已更新，可以打開看是哪裡撞到；改模型，或把新零件加進 `labels` |
+| 3 | 轉軸移走了，**什麼都沒重做** | 舊動畫還在但已經過期。先問清楚是不是故意改的，再照訊息改 `at`，同一點的 `loops`、`measures`、`collision` 一起改 |
+
+- 大組合件的 `clearance`、`update` 可能用到 4～8 GB 記憶體。會自動排隊、少開子程序，但不要自己同時開好幾個，也不要和其他重的建置一起跑。
+- 只核對轉軸，靠的是和軸線同軸的圓柱面。滑軌方向、`measures` 的點、眼睛和情境的位置不會核對；訊息說「找不到同軸的圓柱面」的，要自己對原始碼。
+- 計算頁的公式和尺寸不會跟著模型改；模型尺寸有變時，`calc.py` 要另外核對。
+- 開著的 `view`、`calc` 頁面不會換成新模型，要重新啟動。
 
 ## 做一頁滑桿計算
 
@@ -132,6 +155,7 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 「每個會動的關節都要寫實際的極限」 | 0.1 版的設定檔沒有寫；用 `limits` 找出數字再補上 |
 | 求解失敗、停在某個角度（死點） | 那個姿勢真的到不了（縮小 `range`），或 `at`／`axis` 抄錯：先看參考姿勢的封閉誤差 |
 | 死點餘裕接近 0 | 連桿快拉成一直線，位置對誤差很敏感；避開那一段或換驅動 |
+| `check` 說「轉軸：✗ 和 CAD 的孔對不上」 | `at` 抄錯，或模型改過；訊息有 CAD 裡孔的位置 |
 | 往反方向轉 | `axis` 用右手定則；把方向反過來 |
 | 一開始就報干涉 | 本來就壓在一起的配合，寫進 `[[clearance.expected]]` 並註明原因；先確認不是模型真的重疊 |
 | 物理模式掉下去穿過止擋 | `stop_model = "contact"` 但沒寫 `collision` |

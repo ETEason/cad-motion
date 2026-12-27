@@ -31,7 +31,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.2.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.5.0.zip" cad-motion --help
 ```
 
 **下載原始碼**：
@@ -56,6 +56,7 @@ uv run --extra cad cad-motion limits    mechanism.toml --setup 正常   # 用 CA
 uv run --extra cad cad-motion solve     mechanism.toml            # 印出整段範圍的量測值
 uv run --extra cad cad-motion clearance mechanism.toml            # 全程干涉檢查；有干涉時結束碼是 2（範例的「有擋塊」故意會撞）
 uv run --extra cad cad-motion animate   mechanism.toml            # 輸出 STEP＋動畫，用 CAD Viewer 開
+uv run --extra cad cad-motion update    mechanism.toml --setup 正常   # 模型改過之後：比對轉軸，重做極限、干涉、動畫；加 --watch 會存檔就重做
 uv run --extra cad cad-motion view      mechanism.toml            # 操作介面 http://127.0.0.1:8090
 uv run --extra cad cad-motion calc      calc.py                   # 滑桿計算頁 http://127.0.0.1:8091
 ```

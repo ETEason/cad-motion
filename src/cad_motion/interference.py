@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import sys
 import tempfile
 import time
 from bisect import bisect, insort
@@ -29,6 +30,37 @@ TOUCH_STEP = 1 / 4                               # 已經接觸的地方：加�
 TESS = 0.02                                      # 網格和實體的最大偏差（mm）
 TOUCH = 2 * TESS                                 # 網格間隙小於這個值就當成接觸，交給 CAD 實體
 WORKERS = max(1, min(6, (os.cpu_count() or 2) // 2))
+WORKER_MB, SPARE_MB = 1300, 3000                 # 每個子程序約用多少記憶體、留給主程式和系統的
+
+
+def free_mb() -> int | None:
+    """還能用的記憶體（MB）；查不到（不是 Linux）回傳 None。"""
+    try:
+        with open("/proc/meminfo") as f:
+            return next(int(x.split()[1]) // 1024 for x in f if x.startswith("MemAvailable"))
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def workers() -> int:
+    """開幾個子程序：記憶體不夠就少開，寧可慢，不要讓整台電腦卡住。"""
+    mb = free_mb()
+    return min(WORKERS, 3) if mb is None else max(1, min(WORKERS, (mb - SPARE_MB) // WORKER_MB))
+
+
+def _queue():
+    """大型檢查一次只跑一個（同一台電腦、同一個使用者）。回傳要一直開著的檔案；關掉或程式結束就放行。"""
+    try:
+        import fcntl
+    except ImportError:                          # Windows 沒有 fcntl：不排隊
+        return None
+    f = open(os.path.join(tempfile.gettempdir(), f"cad-motion-{os.getuid()}.lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("另一個干涉檢查正在跑，等它做完再開始", file=sys.stderr, flush=True)
+        fcntl.flock(f, fcntl.LOCK_EX)
+    return f
 
 
 class Route:
@@ -146,7 +178,7 @@ class Result:
 
     @property
     def hits(self):
-        return [p for p in self.pairs if p.hits and not p.allowed]
+        return [p for p in self.pairs if p.hits]          # 允許的重疊（expected）沒超過體積就不會進 hits
 
 
 def _boxes(bodies, P):
@@ -191,13 +223,14 @@ class Exact:
     def __init__(self, bodies: list[Body]):
         self.bodies = bodies
         self.ids = {id(b): i for i, b in enumerate(bodies)}
-        self.pool, self.tmp, self.saved = None, None, set()
+        self.pool, self.tmp, self.saved, self.turn = None, None, set(), None
         _MANIFOLD.clear()
         _SOLIDS.clear()
         _SOLIDS.update({i: b.solid for i, b in enumerate(bodies)})
         if sum(1 if isinstance(b.solid, MeshSolid) else len(b.solid.faces()) for b in bodies) > 300:
+            self.turn = _queue()
             self.tmp = tempfile.TemporaryDirectory(prefix="cad-motion-")
-            self.pool = ProcessPoolExecutor(WORKERS, mp_context=get_context("spawn"), initializer=_init, initargs=(self.tmp.name,))
+            self.pool = ProcessPoolExecutor(workers(), mp_context=get_context("spawn"), initializer=_init, initargs=(self.tmp.name,))
 
     def map(self, fn, jobs):
         if not self.pool or len(jobs) < 2:
@@ -215,6 +248,8 @@ class Exact:
         if self.pool:
             self.pool.shutdown()
             self.tmp.cleanup()
+            if self.turn:
+                self.turn.close()
 
 
 def _placed(i, X):

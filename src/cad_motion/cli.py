@@ -1,4 +1,4 @@
-"""指令：cad-motion check｜solve｜view｜limits｜clearance｜animate 設定檔；cad-motion calc 計算檔.py"""
+"""指令：cad-motion check｜solve｜view｜limits｜clearance｜animate｜update 設定檔；cad-motion calc 計算檔.py"""
 
 from __future__ import annotations
 
@@ -43,6 +43,20 @@ def check_parts(cfg):
         from .solids import unused_labels
         if left := unused_labels(cfg):
             print(f"STEP 裡有 {len(left)} 個零件沒用到（是故意的就不用管）：" + "、".join(left[:10]) + ("…" if len(left) > 10 else ""))
+
+
+def check_pivots(cfg) -> bool:
+    """at、axis 和 CAD 的孔有沒有對上。回傳有沒有對不上的。"""
+    from .solids import load_bodies
+    from .update import compare_pivots, pivots
+
+    if not (now := pivots(cfg, load_bodies(cfg)) if any(p.source for p in cfg.parts.values()) else {}):
+        return False
+    moved, unknown, good = compare_pivots(now, None)
+    print(f"轉軸：{good} 個和 CAD 的孔同軸" + (f"；找不到同軸的圓柱面，要自己核對：{'、'.join(unknown)}" if unknown else ""))
+    if moved:
+        print("轉軸：✗ 和 CAD 的孔對不上\n  " + "\n  ".join(moved))
+    return bool(moved)
 
 
 def limits(cfg, a) -> int:
@@ -94,11 +108,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="cad-motion", description="機構模擬與計算工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, text in (("check", "檢查設定檔和 CAD 來源，列出重量和假設值"), ("solve", "印出一串姿勢的量測值"), ("view", "在瀏覽器開啟"),
-                       ("limits", "用 CAD 找出每個驅動會碰到東西的位置，核對設定的極限"), ("clearance", "全程干涉檢查（要有 [motions] 和 source）"), ("animate", "把動作輸出成可在 CAD Viewer 播放的 STEP")):
+                       ("limits", "用 CAD 找出每個驅動會碰到東西的位置，核對設定的極限"), ("clearance", "全程干涉檢查（要有 [motions] 和 source）"), ("animate", "把動作輸出成可在 CAD Viewer 播放的 STEP"),
+                       ("update", "模型改了之後重跑一次：比對轉軸，再重做極限、干涉、動畫")):
         p = sub.add_parser(name, help=text)
         p.add_argument("config")
         if name != "check":
-            p.add_argument("--setup", help="組態名稱；預設第一個")
+            p.add_argument("--setup", help="組態名稱；預設" + ("第一個" if name in ("solve", "view") else "全部"))
         if name == "solve":
             p.add_argument("--drive", help="驅動名稱；預設第一個")
             p.add_argument("--steps", type=int, default=10)
@@ -109,7 +124,11 @@ def main(argv=None) -> int:
         if name in ("clearance", "animate"):
             p.add_argument("--motion", help="動作名稱；預設第一個")
             p.add_argument("--out", help="輸出位置；預設在設定檔旁的 out/")
-        if name == "clearance":
+        if name == "update":
+            p.add_argument("--motion", nargs="+", help="只做這幾段動作；預設全部")
+            p.add_argument("--watch", action="store_true", help="一直開著，模型或設定檔一存檔就重做")
+            p.add_argument("--force", action="store_true", help="沒有變動也重做")
+        if name in ("clearance", "update"):
             p.add_argument("--device", default="auto", help="auto（有 NVIDIA GPU 就用）、cpu、cuda:0")
     p = sub.add_parser("calc", help="滑桿計算頁：一個 Python 檔定義輸入、公式、圖表")
     p.add_argument("config", metavar="計算檔.py")
@@ -122,6 +141,10 @@ def main(argv=None) -> int:
     try:
         if a.cmd == "calc":
             return calc(a)
+        if a.cmd == "update":
+            from .update import update, watch
+            kw = {"motions": a.motion, "setup": a.setup, "device": a.device, "force": a.force, "log": lambda s: print(s, flush=True)}
+            return watch(a.config, **kw) if a.watch else update(a.config, **kw)
         cfg = load(a.config)
         if a.cmd == "check":
             for s in cfg.setups or [None]:
@@ -131,7 +154,9 @@ def main(argv=None) -> int:
                 if s in (None, next(iter(cfg.setups), None)):
                     print("物理極限（用 cad-motion limits 核對）：\n  " + "\n  ".join(m.limit_table()))
             check_parts(cfg)
+            bad = check_pivots(cfg)
             print("假設值：\n  " + ("\n  ".join(cfg.assumptions()) or "沒有"))
+            return 2 if bad else 0
         elif a.cmd == "solve":
             m = Mechanism(cfg, a.setup)
             k = a.drive or next(iter(m.drives))
@@ -151,6 +176,8 @@ def main(argv=None) -> int:
         else:
             from .viewer import view
             view(cfg, a.port, a.setup)
+    except KeyboardInterrupt:
+        return 0
     except (ConfigError, SolveError, CalcError, FileNotFoundError, ImportError) as e:
         print(e, file=sys.stderr)
         return 1

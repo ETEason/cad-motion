@@ -76,9 +76,35 @@ def test_expected_overlap_and_bad_label(tmp_path):
     solids = lambda: {"wall": solid((4, 40, 40), (32, 0, 22)), "block": solid((10, 10, 10), (0, 0, 3))}
     allow = '[clearance]\nexpected = [{ a = "block", b = "wall", max_volume = %d, reason = "壓入" }]\n'
     assert not case(tmp_path, solids(), extra=allow % 250).hits
+    assert case(tmp_path, solids(), extra=allow % 50).hits                  # 超過允許的體積仍然算干涉
     (tmp_path / "m.toml").write_text((tmp_path / "m.toml").read_text().replace('"block"] }', '"blokc"] }'))
     with pytest.raises(ConfigError, match="parts.block.source.labels：「blokc」"):
         run(load(tmp_path / "m.toml"), "go")
+
+
+def test_low_memory_means_fewer_workers(monkeypatch):
+    from cad_motion import interference as I
+
+    monkeypatch.setattr(I, "WORKERS", 6)
+    for mb, n in ((16000, 6), (7000, 3), (1000, 1), (None, 3)):
+        monkeypatch.setattr(I, "free_mb", lambda mb=mb: mb)
+        assert I.workers() == n
+
+
+def test_big_checks_take_turns(tmp_path):
+    """第二個要等第一個放手。"""
+    import subprocess
+    import sys
+
+    from cad_motion.interference import _queue
+    first = _queue()
+    if first is None:
+        pytest.skip("這個系統不排隊")
+    p = subprocess.Popen([sys.executable, "-c", "from cad_motion.interference import _queue; _queue(); print('開始')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert "等它做完" in p.stderr.readline().decode()
+    assert p.poll() is None
+    first.close()
+    assert "開始" in p.communicate(timeout=30)[0].decode()
 
 
 def test_coplanar_bars_crossing(tmp_path):

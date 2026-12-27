@@ -4,6 +4,7 @@ uv run --extra cad python checks/example.py
 """
 import json
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -76,6 +77,24 @@ def animate():
     out = OUT / "turn.step"
     code, text = run("animate", EX / "mechanism.toml", "--setup", "正常", "--out", out)
     return [("動畫輸出", code == 0 and out.stat().st_size > 1e5 and Path(f"{out}.json").exists(), str(out.relative_to(ROOT)) if code == 0 else text[-300:])]
+
+
+def update():
+    """模型改過之後：轉軸移走要停下來；改回來就放行。"""
+    d = OUT / "update"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir()
+    for f in ("mechanism.toml", "crank_press.step"):
+        shutil.copy(EX / f, d)
+    go = lambda: run("update", d / "mechanism.toml", "--setup", "正常")
+    first, a = go()
+    (d / "model.py").write_text((EX / "model.py").read_text(encoding="utf-8").replace("R, L = 25.0", "R, L = 27.0"), encoding="utf-8")
+    subprocess.run([sys.executable, "model.py"], cwd=d, check=True, capture_output=True)
+    moved, b = go()
+    shutil.copyfile(EX / "crank_press.step", d / "crank_press.step")
+    again, c = go()
+    good = first == 0 and "干涉：沒有" in a and moved == 3 and "at 要改成 [27, 0, 0]" in b and again == 0 and "不用重做" in c
+    return [("模型改過之後", good, "第一次記下模型；曲柄半徑 25 改成 27 時停下來，並說出新的轉軸位置；改回來後不用重做" if good else (a + b + c)[-600:])]
 
 
 def physics():
@@ -171,7 +190,7 @@ def calc():
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(3) as ex:                    # 先跑計算，再開瀏覽器，各自不搶顯示晶片
-        rows = [r for f in [ex.submit(g) for g in (clearance, limits, animate, positions)] for r in f.result()] + physics()
+        rows = [r for f in [ex.submit(g) for g in (clearance, limits, animate, positions, update)] for r in f.result()] + physics()
         rows += [r for f in [ex.submit(g) for g in (view, calc, popup)] for r in f.result()]
     for n, good, d in rows:
         print(f"[{'通過' if good else '不通過'}] {n}：{d}")
