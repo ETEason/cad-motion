@@ -395,7 +395,7 @@ class Mechanism:
                     else:
                         s1, bad = mid, b if trial is not None else bad
                 self.pose = self._make(q)
-                raise LimitError("到物理極限了：" + "；".join(bad))
+                raise LimitError("已到極限：" + "；".join(bad))
             if trial is not None:
                 q, s = trial, s1
                 h = min(hmax, h * 1.5)

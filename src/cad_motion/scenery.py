@@ -19,7 +19,7 @@ from trimesh.visual.material import PBRMaterial
 from . import look
 
 PLACES = {"無": "none", "書桌": "desk", "房間": "room"}
-LIGHTS = {"白天": "day", "晚上": "night"}
+LIGHTS = {"白天": "day", "開燈": "on", "關燈": "off"}
 EYE = 10.0                                # 第一人稱時，視點離轉動中心幾 mm（webpage.py 用「最近＝最遠」認出第一人稱，走路速度也由它換算）
 FOV = 65.0                                # 第一人稱的垂直視角（度）
 STAND = 1550.0                            # 站著時眼睛離地
@@ -255,15 +255,16 @@ def _pencil():
                          _tube(x(-96, -88), 3.7, 12, color="#C9CED6", finish="metal"), _tube(x(-104, -96), 3.5, 12, color="#D98383")], kg=0.006, hits=[("capsule-x", (3.6, 92), (-8, 0, 0))])
 
 
-def _lamp(night, k=1.0):
+def _lamp(light, k=1.0):
+    on = light == "on"
     arm = [(0, 0, 12), (0, 0, 60), (-34, 0, 220), (-20, 0, 330), (40, 0, 385), (95, 0, 372)]
     t = np.linspace(0, 1, 40)
     P = np.array([[np.interp(s, np.linspace(0, 1, len(arm)), np.array(arm)[:, i]) for i in range(3)] for s in t])
     P = gaussian_filter(P, (2.0, 0), mode="nearest")
     c = dict(color="#3F6B57", finish="metal")
     shade = _turned([(58, -46), (60, -46), (30, 10), (12, 22), (0, 23)], (105, 0, 372), **c)
-    inner = _turned([(29, 8), (58, -46)], (105, 0, 372), color="#FFF1D6", glow=1.0 if night else 0.15)
-    bulb = _turned([(0, -40), (14, -34), (19, -20), (13, -4), (0, 0)], (105, 0, 372), n=24, color="#FFF4DC", glow=1.0 if night else 0.2)
+    inner = _turned([(29, 8), (58, -46)], (105, 0, 372), color="#FFF1D6", glow=1.0 if on else 0.15 if light == "day" else 0.0)
+    bulb = _turned([(0, -40), (14, -34), (19, -20), (13, -4), (0, 0)], (105, 0, 372), n=24, color="#FFF4DC", glow=1.0 if on else 0.2 if light == "day" else 0.0)
     M = [_turned([(0, 0), (70, 0), (72, 3), (70, 12), (10, 16), (0, 16)], **c), _tube(P, 5, **c), shade, inner, bulb]
     for m in M:
         m.v = m.v * k
@@ -291,11 +292,12 @@ class Stage:
     back: np.ndarray                       # 從使用者往裡面的方向（水平，對齊座標軸）
     right: np.ndarray
     space: tuple                           # 房間或桌面的範圍 ((x0, y0), (x1, y1))
-    window: np.ndarray                     # 窗戶中心
+    window: np.ndarray | None              # 窗戶中心；沒有窗戶是 None
     inward: np.ndarray                     # 窗戶朝室內的方向
-    lamp: np.ndarray                       # 晚上的燈
+    lamp: np.ndarray                       # 燈
 
     low: float = 0.0                       # 東西掉下去最後落在哪（書桌：旁邊的地板）
+    top: float = 0.0                       # 天花板（書桌：牆頂）
 
     @property
     def movable(self):
@@ -333,13 +335,21 @@ def _oriented(size, at, side, **k):
     return m
 
 
-def build(kind, lo, hi, view, *, floor=None, space=None, night=False, busy=(), props=True) -> Stage:
+def build(kind, lo, hi, view, *, floor=None, space=None, height=None, lamp=None, window=True, light="day", busy=(), props=True) -> Stage:
     """擺一個情境。lo、hi＝機構動起來會佔的範圍；busy＝房間裡其他已經有東西的方框 [(lo, hi)]，道具會避開。"""
     lo, hi = np.array(lo, float), np.array(hi, float)
     floor = float(lo[2] if floor is None else floor)
     back, right = _axes(view)
     busy = [(lo, hi), *((np.array(a, float), np.array(b, float)) for a, b in busy)]
-    return (_desk if kind == "desk" else _room)(lo, hi, floor, back, right, space, night, busy, props)
+    if kind == "desk":
+        return _desk(lo, hi, floor, back, right, window, light, busy, props)
+    return _room(lo, hi, floor, back, right, space, height, lamp, window, light, busy, props)
+
+
+def of(place, kind, lo, hi, view, light, busy=()) -> Stage:
+    """照設定（config.Scene）擺。地板、範圍、天花板、頂燈只給房間用。"""
+    room = dict(floor=place.floor, space=place.space, height=place.height, lamp=place.lamp) if kind == "room" else {}
+    return build(kind, lo, hi, view, window=place.window, light=light, busy=busy, props=place.props, **room)
 
 
 def _spot(busy, at, half, back, right, floor, height, space, gap=25):
@@ -363,7 +373,7 @@ def _put(items, busy, it, at, half, height, lift, yaw, back, right, floor, space
     return p
 
 
-def _desk(lo, hi, floor, back, right, space, night, busy, props):
+def _desk(lo, hi, floor, back, right, has_window, light, busy, props):
     mid, half = (lo + hi) / 2 * (1, 1, 0), (hi - lo) / 2
     a, b = float(abs(right) @ half), float(abs(back) @ half)
     w, d = max(1500.0, 2 * a + 1000), max(720.0, 2 * b + 520)
@@ -382,8 +392,9 @@ def _desk(lo, hi, floor, back, right, space, night, busy, props):
     sill, wide, tall = floor + 210, 1500.0, 900.0
     W, o = w + 2600, wall - right * (w + 2600) / 2
     items.append(Item("牆", [_sheet((*o[:2], low), right * W, (0, 0, 2600), color="#E9E2D6", finish="wall")], shadow=False))
-    window = np.array([*(wall + right * 0.1 * w)[:2], sill + tall / 2])
-    items.append(_window(window, -back, wide, tall, night))
+    window = np.array([*(wall + right * 0.1 * w)[:2], sill + tall / 2]) if has_window else None
+    if has_window:
+        items.append(_window(window, -back, wide, tall, light != "day"))
     lamp = None
     if props:
         put = lambda it, x, y, h2, height, lift, turn=0.0: _put(items, busy, it, mid + right * x + back * y, h2, height, lift, yaw + turn, back, right, floor, space)
@@ -396,7 +407,7 @@ def _desk(lo, hi, floor, back, right, space, night, busy, props):
                 it.at, it.yaw = (p[0] + 3 * (-1) ** k, p[1] + 2 * k, floor + z + size[2] / 2), yaw + (3, -4, 5)[k - 1]
                 items.append(it)
             z += size[2]
-        L = _lamp(night)
+        L = _lamp(light)
         if (q := put(L, -(a + 390), b * 0.2 + 230, (120, 80), 420, 0, 20)) is not None:
             head = np.radians(L.yaw)
             lamp = np.array([q[0] + 105 * np.cos(head), q[1] + 105 * np.sin(head), floor + 345])
@@ -404,16 +415,27 @@ def _desk(lo, hi, floor, back, right, space, night, busy, props):
         put(_mug(), a + 130, b * 0.3 + 40, (72, 45), 100, 47.5, -35)
         put(_phone(), a + 160, -(b + 10), (60, 90), 10, 4, -14)
         put(_pencil(), -(a + 170), -(b * 0.6 + 40), (110, 30), 8, 3.6, 12)
-    return Stage("desk", items, lo, hi, floor, back, right, space, window, -back, lamp if lamp is not None else mid + back * b + (0, 0, floor + 500), low)
+    return Stage("desk", items, lo, hi, floor, back, right, space, window, -back, lamp if lamp is not None else mid + back * b + (0, 0, floor + 500), low, low + 2600)
 
 
-def _room(lo, hi, floor, back, right, space, night, busy, props):
+def _fixture(at, on, size=600.0):
+    """嵌在天花板的方形燈具：外框、反光板、3 支燈管、格柵。at＝天花板上的中心。"""
+    a, h = size / 2, 70.0
+    white, bar = dict(color="#F1F1EE"), dict(color="#C9CCD0", finish="metal")
+    M = [_box((size + 24, 14, h), (0, s * (a + 5), -h / 2), 2, **white) for s in (-1, 1)] + [_box((14, size + 24, h), (s * (a + 5), 0, -h / 2), 2, **white) for s in (-1, 1)]
+    M.append(_sheet((-a, a, -8), (size, 0, 0), (0, -size, 0), color="#F4F7FA", glow=0.8 if on else 0.0))
+    M += [_tube([(x, -a + 15, -34), (x, 0, -34), (x, a - 15, -34)], 13, color="#FFFFFF", glow=1.0 if on else 0.0) for x in (-size * 0.32, 0, size * 0.32)]
+    M += [_box((size, 2.5, 22), (0, y, -h + 13), 0.5, **bar) for y in np.linspace(-a, a, 8)[1:-1]] + [_box((2.5, size, 22), (x, 0, -h + 13), 0.5, **bar) for x in (-size * 0.16, size * 0.16)]
+    return Item("頂燈", M, tuple(at), shadow=False)
+
+
+def _room(lo, hi, floor, back, right, space, height, lamp, has_window, light, busy, props):
     A, B = np.min([x for x, _ in busy], 0), np.max([x for _, x in busy], 0)
     if space is None:                                               # 至少 3.2 × 3.2 m，四周留走道
         c, e = (A + B)[:2] / 2, np.maximum((B - A)[:2] / 2 + 900, 1600)
         space = (c - e, c + e)
     (x0, y0), (x1, y1) = space = tuple(np.array(p, float) for p in space)
-    top = max(floor + 2500, B[2] + 150)
+    top = floor + height if height else max(floor + 2500, B[2] + 150)
     c = np.array([(x0 + x1) / 2, (y0 + y1) / 2, floor])
     items = [Item("地板", [_sheet((x0, y0, floor), (x1 - x0, 0, 0), (0, y1 - y0, 0), color="#B98F63", finish="planks", tile=1400)], shadow=False)]
     walls, H = [], top - floor
@@ -431,11 +453,15 @@ def _room(lo, hi, floor, back, right, space, night, busy, props):
         m, half = o + u / 2, abs(u) / long * min(700, long * 0.4) + abs(n) * 350
         hit = sum(1 for a, b in busy if (b[:2] > (m - half)[:2]).all() and (a[:2] < (m + half)[:2]).all() and b[2] > floor + 950)
         return hit, n @ back > -0.5, abs(n @ back) < 0.5 and n @ right > 0
-    n, o, u, long = min(walls, key=clear)
-    wide, tall = min(1500.0, 0.7 * long), 1200.0
-    window = o + u / 2 + np.array([0, 0, min(950 + tall / 2, H - tall / 2 - 200)])
-    items.append(_window(window, n, wide, tall, night))
-    lamp = np.array([c[0], c[1], top - 350])
+    window = None
+    if has_window:
+        n, o, u, long = min(walls, key=clear)
+        wide, tall = min(1500.0, 0.7 * long), 1200.0
+        window = o + u / 2 + np.array([0, 0, min(950 + tall / 2, H - tall / 2 - 200)])
+        items.append(_window(window, n, wide, tall, light != "day"))
+    lamp = np.array([*(c[:2] if lamp is None else lamp), top], float)
+    items.append(_fixture(lamp, light == "on"))
+    lamp = lamp - (0, 0, 90)
     if props:
         yaw = _yaw(right)
         ends = lambda s, t: c + right * s * (abs(right) @ (*(x1 - x0, y1 - y0), 0)) / 2 + back * t * (abs(back) @ (*(x1 - x0, y1 - y0), 0)) / 2
@@ -449,7 +475,7 @@ def _room(lo, hi, floor, back, right, space, night, busy, props):
                 items.append(it)
                 z += size[2]
         put(_ball(110), ends(0.35, -0.55), (110, 110), 220, 110)
-    return Stage("room", items, lo, hi, floor, back, right, space, window, n, lamp, floor)
+    return Stage("room", items, lo, hi, floor, back, right, space, window, n, lamp, floor, top)
 
 
 # ---- 畫出來 ----
@@ -475,30 +501,70 @@ def _add(scene, name, m: Mesh, M, shadow):
     return scene.add_mesh_trimesh(name, t, cast_shadow=shadow and not m.glow)
 
 
-def light(scene, stage: Stage, night: bool, M: float):
-    """窗外進來的主光（有影子）＋室內的反射光；晚上只剩一盞暖燈。"""
-    big = stage.kind == "room"
-    mid = (stage.lo + stage.hi) / 2
-    if big:
-        (x0, y0), (x1, y1) = stage.space
-        aim = np.array([(x0 + x1) / 2, (y0 + y1) / 2, stage.floor + 300])
+def light(scene, stage: Stage, mode: str, M: float, screen=False):
+    """day：窗外進來的主光＋室內反射光。on：頂燈（房間）或檯燈（書桌）。off：全暗，只有發光的畫面照亮四周（screen_light）；沒有這種畫面（screen=False）時留一點光，才看得到東西。"""
+    big, on = stage.kind == "room", mode == "on"
+    mid, corners = (stage.lo + stage.hi) / 2, [(x, y) for x in (stage.space[0][0], stage.space[1][0]) for y in (stage.space[0][1], stage.space[1][1])]
+    if mode == "day":
+        src = stage.window - stage.inward * (1500 if big else 500) + np.array([0, 0, 1500 if big else 900]) + (0 if big else 500) * stage.right
+        aim = np.array([*np.mean(corners, 0), stage.floor + 300]) if big else np.array([mid[0], mid[1], stage.floor])
     else:
-        aim = np.array([mid[0], mid[1], stage.floor])
-    src = stage.window - stage.inward * (1500 if big else 500) + np.array([0, 0, 1500 if big else 900]) + (0 if big else 500) * stage.right
-    if night:
         src = stage.lamp
-    way = (aim if not night or big else mid * (1, 1, 0) + (0, 0, stage.floor)) - src
+        aim = np.array([*src[:2], stage.floor]) if big else np.array([mid[0], mid[1], stage.floor])
+    way = aim - src
     dist = np.linalg.norm(way)
     way = way / dist
-    reach = max(np.linalg.norm(np.array([*p, stage.floor]) - src) for p in ((x, y) for x in (stage.space[0][0], stage.space[1][0]) for y in (stage.space[0][1], stage.space[1][1])))
-    angle = np.radians(62 if big else 72) if night else np.clip(np.arctan(0.75 * np.linalg.norm(np.subtract(*stage.space)) / dist), 0.35, 1.0)
-    warm = (255, 205, 150)
+    reach = max(np.linalg.norm(np.array([*p, stage.floor]) - src) for p in corners)
+    angle = np.clip(np.arctan(0.75 * np.linalg.norm(np.subtract(*stage.space)) / dist), 0.35, 1.0) if mode == "day" else np.radians(76 if big else 72)
+    color = (255, 246, 232) if mode == "day" else (244, 248, 255) if big else (255, 205, 150)       # 日光、日光燈管、檯燈
+    power = {"day": 5.0, "on": 2.9 if big else 2.6, "off": 0.0}[mode]
+    sky = {"day": 0.7, "on": 0.42 if big else 0.08, "off": 0.004 if screen else 0.05}[mode]
+    fill, rim = {"day": (0.45, 0.25), "on": (0.35, 0.2) if big else (0.22, 0.04), "off": (0.0, 0.0) if screen else (0.08, 0.0)}[mode]
+    cool = (225, 235, 255) if mode == "day" or (on and big) else (150, 170, 220)
     scene.configure_default_lights(False)
-    scene.configure_environment_map("apartment", environment_intensity=0.08 if night else 0.7)
-    scene.add_light_spot("/lights/key", color=warm if night else (255, 246, 232), position=tuple(src * M), direction=tuple(way), angle=float(angle), penumbra=0.6, decay=2.0,
-                         distance=float(2.5 * reach * M), intensity=float((2.6 if night else 5.0) * (dist * M) ** 2), cast_shadow=True)
-    scene.add_light_directional("/lights/fill", color=(150, 170, 220) if night else (225, 235, 255), intensity=0.22 if night else 0.45, position=tuple(-stage.back + 0.6 * stage.right + (0, 0, 0.9)))
-    scene.add_light_directional("/lights/rim", color=(150, 170, 220) if night else (255, 255, 255), intensity=0.04 if night else 0.25, position=tuple(stage.back - 0.7 * stage.right + (0, 0, 0.8)))
+    scene.configure_environment_map("apartment", environment_intensity=sky)
+    scene.add_light_spot("/lights/key", color=color, position=tuple(src * M), direction=tuple(way), angle=float(angle), penumbra=0.6, decay=2.0,
+                         distance=float(2.5 * reach * M), intensity=float(power * (dist * M) ** 2), cast_shadow=power > 0)
+    scene.add_light_directional("/lights/fill", color=cool, intensity=fill, position=tuple(-stage.back + 0.6 * stage.right + (0, 0, 0.9)))
+    scene.add_light_directional("/lights/rim", color=cool, intensity=rim, position=tuple(stage.back - 0.7 * stage.right + (0, 0, 0.8)))
+
+
+GAIN = 6.0                                # 關燈時眼睛會適應：畫面照出來的光放大幾倍
+SPLIT = (3, 2)                            # 發光的畫面分成幾格，每格一盞燈，近的牆上才不會有亮斑
+
+
+def screen_light(scene, stage, name, image, corners, M):
+    """發光的畫面照亮四周：每格的強度＝平均亮度 × 面積（和真的漫射面相同），顏色＝那一格的平均色；再加牆面來回反射的微光。回傳燈。
+
+    corners：左下、右下、右上、左上。"""
+    a, b, c, d = np.array(corners, float)
+    n = np.cross(b - a, d - a)
+    area, n = np.linalg.norm(n), n / np.linalg.norm(n)
+    linear, out, total = look._linear(np.asarray(image, float)[::8, ::8]), [], np.zeros(3)
+    srgb = lambda c: tuple(int(round(255 * (1.055 * v ** (1 / 2.4) - 0.055 if v > 0.0031308 else 12.92 * v))) for v in c)
+    for i, rows in enumerate(np.array_split(linear, SPLIT[1], 0)):
+        for k, cell in enumerate(np.array_split(rows, SPLIT[0], 1)):
+            u, v = (k + 0.5) / SPLIT[0], 1 - (i + 0.5) / SPLIT[1]
+            at = (a * (1 - u) + b * u) * (1 - v) + (d * (1 - u) + c * u) * v
+            L = cell.reshape(-1, 3).mean(0)
+            top, part = max(L.max(), 1e-6), area / np.prod(SPLIT)
+            total += L * part
+            out.append(scene.add_light_spot(f"{name}/{i}{k}", color=srgb(L / top), position=tuple((at + 5 * n) * M), direction=tuple(n), angle=float(np.radians(88)), penumbra=1.0, decay=2.0,
+                                            intensity=float(GAIN * top * part * M * M), cast_shadow=False))
+    # 反射：全部的光 π·total 平均打在房間表面，牆面反射率約 0.6，來回反射後的照度
+    (x0, y0), (x1, y1) = stage.space
+    w, l, h = x1 - x0, y1 - y0, stage.top - stage.low
+    bounce = GAIN * np.pi * total * (0.6 / 0.4) / (2 * (w * l + w * h + l * h))
+    top = max(bounce.max(), 1e-9)
+    return [*out, scene.add_light_ambient(f"{name}/bounce", color=srgb(bounce / top), intensity=float(top))]
+
+
+def clear(stage, at):
+    """開場的相機不要卡在天花板和燈具的高度：在房間裡就降到燈的下面。"""
+    at = np.array(at, float)
+    if stage and stage.kind == "room" and stage.top - 300 < at[2] < stage.top + 200 and (at[:2] > stage.space[0]).all() and (at[:2] < stage.space[1]).all():
+        at[2] = stage.top - 300
+    return at
 
 
 def standing(stage_or_none, lo, hi, view, floor=None):

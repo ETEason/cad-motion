@@ -12,7 +12,7 @@
     PARTS    {名稱: Cad(step=…, labels=[…])}    正式 CAD 模型，由 scene 回傳的 Part(名稱, …) 擺位置
     VIEW     (x, y, z) 從哪個方向看
     SCENE    Scene(use="room", light="day", floor=0)    使用情境（書桌或房間）
-    SCENARIOS {名稱: Scenario(values={輸入: 數值}, light="night", eye="坐著看")}    一鍵切換
+    SCENARIOS {名稱: Scenario(values={輸入: 數值}, light="off", eye="坐姿")}    一鍵切換
 
 這裡只讀專案檔，不會改它。
 """
@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
 
-from .config import ConfigError, Look, Scene
+from .config import ConfigError, Light, Look, Scene
 
 SCHEMA = "cad-motion-params/1"
 
@@ -119,6 +119,7 @@ class Line:
     points: list
     color: str = "#333333"
     width: float = 3.0                      # 畫面上的像素
+    guide: bool = False                     # 輔助線（光路、視線、外框）：現實裡看不到，第一人稱時不畫
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ class Sheet:
     color: str = "#FFFFFF"
     opacity: float | None = None
     image: str | None = None                # 貼一張圖（螢幕、投影畫面）：相對於計算檔的路徑，或 "sample"＝內建示範影像。
-    #                                         corners 要是 4 點：左下、右下、右上、左上；上下寬不同時用平均寬畫
+    #                                         corners 要是 4 點：左下、右下、右上、左上；上下寬不同時照投影的梯形畫
 
 
 @dataclass(frozen=True)
@@ -159,8 +160,8 @@ class Scenario:
 
     values: dict = field(default_factory=dict)      # {輸入名稱: 數值}，其他輸入不變
     scene: str | None = None                # none、desk、room
-    light: str | None = None                # day、night
-    eye: str | None = None                  # Eye 的名稱；省略＝離開第一人稱
+    light: str | None = None                # day、on（開燈）、off（關燈）
+    eye: str | None = None                  # Eye 的名稱；""＝離開第一人稱
 
 
 # ---- 正式 CAD 模型 ----
@@ -523,7 +524,7 @@ def _problems(m) -> list[str]:
         if not isinstance(s, Scenario):
             out.append(f"SCENARIOS.{k}：要用 Scenario(…)")
             continue
-        out += [f"SCENARIOS.{k}.{n}：不認得 {v!r}" for n, v, ok in (("scene", s.scene, ("none", "desk", "room")), ("light", s.light, ("day", "night"))) if v is not None and v not in ok]
+        out += [f"SCENARIOS.{k}.{n}：不認得 {v!r}" for n, v, ok in (("scene", s.scene, ("none", "desk", "room")), ("light", s.light, get_args(Light))) if v is not None and v not in ok]
         for n, v in s.values.items():
             if n not in I:
                 out.append(f"SCENARIOS.{k}.values：沒有輸入「{n}」")

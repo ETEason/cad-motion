@@ -18,6 +18,7 @@ from .viewer import BACKGROUNDS, HOST, TYPING, Eyes, _rgb, place_gui, start_serv
 
 SWEEP_BUDGET = 0.012                      # 每輪最多花幾秒算圖表，滑桿才不會卡
 SAME = "自動"
+BANDS = 32                                 # 貼圖切成幾條（梯形的邊每階不到 0.5 mm）
 INK = ("#2F6FDE", "#E07A2F", "#2FA36B", "#9B59B6")
 LIMIT = "#D64550"
 
@@ -82,6 +83,22 @@ def pose_of(corners):
     return (a + b + c + d) / 4, (q[3], *q[:3]), w, h
 
 
+def strips(corners, edges):
+    """光源斜著投影時畫面是梯形，圖片也要跟著變形：切成橫條，每條照自己的寬度畫，疊起來就是梯形。
+
+    edges＝每條在圖片裡的 (上緣, 下緣)，0 是圖片頂、1 是圖片底。回傳每條的 (中心, 寬, 高)。離得越遠畫面越寬，
+    所以寬的那頭每一列也比較高（透視）。
+    """
+    a, b, c, d = np.array(corners, float)
+    lo, up, w0, w1 = (a + b) / 2, (c + d) / 2 - (a + b) / 2, np.linalg.norm(b - a), np.linalg.norm(c - d)
+    t = lambda e: (1 - e) * w0 / (w1 * e + w0 * (1 - e))              # 圖片高度的比例 → 平面高度的比例
+    out = []
+    for top, bottom in edges:
+        p, q = t(bottom), t(top)
+        out.append((lo + up * (p + q) / 2, w0 + (w1 - w0) * (p + q) / 2, np.linalg.norm(up) * (q - p)))
+    return out
+
+
 class Chart:
     """一張圖：拉一支滑桿時，一個數值怎麼變。只畫目前做得到的範圍；虛線＝合格界線，圓點＝現在。"""
 
@@ -94,8 +111,8 @@ class Chart:
         self.plots.update({o.label: Plot(o.label, x0, [k]) for k, o in c.outputs.items() if k not in alone and o.label not in self.plots})
         self.key = self.job = self.span = self.now = None
         self.xs, self.ys = [], []
-        self.pick = g.add_dropdown("看哪個數值", list(self.plots))
-        self.axis = g.add_dropdown("拉哪支滑桿", [SAME, *page.by_label], initial_value=SAME)
+        self.pick = g.add_dropdown("數值", list(self.plots))
+        self.axis = g.add_dropdown("橫軸", [SAME, *page.by_label], initial_value=SAME)
         self.gui = g.add_uplot(self._data(None), self._series(), title="", scales=self.scales((0, 1)), axes=self.axes(False), legend=uplot.Legend(show=False), aspect=1.4)
         self.text = g.add_markdown("")
 
@@ -188,8 +205,8 @@ class Chart:
         for k, y in enumerate(self.plot.y):
             o, col = self.c.outputs[y], np.array([r[k] for r in self.ys], float)
             if result and np.isfinite(col).any():
-                rows.append(f"**{o.label}**：現在 {result[y]:.{o.digits}f}；{i.label} 從 {self.xs[0]:g} 拉到 {self.xs[-1]:g} {i.unit}時，在 {np.nanmin(col):.{o.digits}f}～{np.nanmax(col):.{o.digits}f} {o.unit} 之間")
-        text = "\n\n".join([*rows, "圓點是現在，虛線是合格界線，只畫做得到的範圍。"])
+                rows.append(f"**{o.label}** {result[y]:.{o.digits}f} {o.unit}　範圍 {np.nanmin(col):.{o.digits}f}～{np.nanmax(col):.{o.digits}f}（{i.label} {self.xs[0]:g}～{self.xs[-1]:g}）")
+        text = "\n\n".join([*rows, "● 目前　┄ 界線"])
         if text != self.text.content:
             self.text.content = text
 
@@ -202,9 +219,9 @@ class Page:
         self.start = c.resolve({**c.defaults, **(values or {})})
         self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items() if not i.switch}
         self.nodes, self.seen, self.note = [], None, ""
-        self.use, self.sun, self.stage = c.place.use, c.place.light, None      # 情境、光線、目前的擺設
+        self.use, self.sun, self.stage = c.place.use, c.place.lit(), None      # 情境、光線、目前的擺設
         self.here = {}
-        self.images, self.inside = {}, {}                 # 貼圖的平面；在第一人稱裡的瀏覽器 → 哪個眼睛
+        self.images, self.glows, self.inside = {}, {}, {}        # 貼圖的平面；它們發的光；在第一人稱裡的瀏覽器 → 哪個眼睛
         self.good, self.stop = dict(self.start), ""       # 上一組實體做得到的輸入；停在極限的原因
         self.ends, self.done, self.job = {}, {}, None     # 每支滑桿目前的 (下限, 上限, 原因, 原因)、是用哪組數字算的、正在算的
         self.asked = None                                 # 超過極限的輸入和時間；停止打字後才把滑桿改回來
@@ -216,7 +233,7 @@ class Page:
             try:
                 self.cad = c.cad()
             except (ConfigError, ImportError) as e:       # 沒有 CAD 檔也能用
-                self.note = f"沒有載入正式 CAD 模型，用簡化外形：{e}"
+                self.note = f"CAD 未載入，改用簡化外形：{e}"
                 print(self.note, flush=True)
         self._build()
         self._bounds(self.start)                          # 先算好再顯示，不會出現拉不到的範圍
@@ -224,13 +241,16 @@ class Page:
         self._camera()
         self._add_cad()
         self._restage()
+        cam = self.server.initial_camera
+        cam.position = tuple(scenery.clear(self.stage, np.array(cam.position) / self.unit) * self.unit)
 
     def _build(self):
         g = self.server.gui
         put = lambda *e: (lambda _: self.events.put(e))
         if self.c.scenarios:
-            b = g.add_button_group("使用情境", list(self.c.scenarios))
+            b = g.add_button_group("情境", list(self.c.scenarios))
             b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
+        self.eyes = Eyes(self.server, [s.name for s in self.c.shapes(self.start, self.c.run(self.start)) if isinstance(s, Eye)] or ["正面"], self.events)
         self.sliders = {}
         groups = {}
         for k, i in self.c.inputs.items():
@@ -243,29 +263,27 @@ class Page:
                         continue
                     self.sliders[k] = g.add_slider(f"{i.label}（{i.unit}）" if i.unit else i.label, float(i.lo), float(i.hi), float(i.tick), float(self.start[k]),
                                                    hint=f"預設 {i.value:g}" + (f"。{i.note}" if i.note else ""))
-        g.add_button("全部回到預設值").on_click(put("values", self.c.defaults))
-        self.use_cad = g.add_checkbox("正式 CAD 模型", bool(self.cad), disabled=not self.cad, visible=bool(self.c.parts))
+        g.add_button("重設").on_click(put("values", self.c.defaults))
+        self.use_cad = g.add_checkbox("CAD 模型", bool(self.cad), disabled=not self.cad, visible=bool(self.c.parts))
         self.cad_note = g.add_markdown(f"ⓘ {self.note}".replace("\n", "\n\n") if self.note else "")
         self.status = g.add_markdown("")
         self.text = g.add_markdown("")
         keys = [k for k, o in self.c.outputs.items() if o.key]
-        with g.add_folder("要顯示哪些參數", expand_by_default=False):
-            b = g.add_button_group("一次選", ["重點", "全部"] if keys else ["全部", "都不選"])
-            b.on_click(lambda e: self.events.put(("pick", {"重點": keys, "全部": list(self.c.outputs), "都不選": []}[e.target.value])))
+        with g.add_folder("顯示項目", expand_by_default=False):
+            b = g.add_button_group("快選", ["重點", "全部"] if keys else ["全部", "清除"])
+            b.on_click(lambda e: self.events.put(("pick", {"重點": keys, "全部": list(self.c.outputs), "清除": []}[e.target.value])))
             self.picks = {k: g.add_checkbox(o.label, not keys or o.key, hint="。".join(t for t in (o.group, o.about) if t)) for k, o in self.c.outputs.items()}
-        with g.add_folder("參數檔", expand_by_default=False):
-            g.add_button("匯出 JSON（存在專案的 out/）").on_click(put("save", None))
-            g.add_button("下載 JSON 到瀏覽器").on_click(lambda e: self.events.put(("download", e.client)))
-            up = g.add_upload_button("載入 JSON", mime_type="application/json")
+        with g.add_folder("檔案", expand_by_default=False):
+            g.add_button("存檔", hint="存在專案的 out 資料夾").on_click(put("save", None))
+            g.add_button("下載").on_click(lambda e: self.events.put(("download", e.client)))
+            up = g.add_upload_button("載入", mime_type="application/json")
             up.on_upload(lambda _: self.events.put(("load", (up.value.name, up.value.content))))
             self.file_note = g.add_markdown("")
-        with g.add_folder("情境和視角"):
-            place_gui(self.server, self.events, self.use, self.sun)
-            self.eyes = Eyes(self.server, [s.name for s in self.c.shapes(self.start, self.c.run(self.start)) if isinstance(s, Eye)] or ["站在前面"], self.events)
-        with g.add_folder("畫面", expand_by_default=False):
+        with g.add_folder("外觀", expand_by_default=False):
+            place_gui(self.server, self.events, self.c.place)
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", _rgb(BACKGROUNDS[e.target.value]))))
-        self.use_chart = g.add_checkbox("圖表", False, hint="拉一支滑桿時，一個數值怎麼變、離界線多遠")
+        self.use_chart = g.add_checkbox("圖表", False, hint="數值隨滑桿的變化")
         self.panel = g.add_panel(visible=False)
         with self.panel.add_tab("圖表"):
             self.chart = Chart(self)
@@ -313,7 +331,7 @@ class Page:
                 f.visible = n in seen
         if not self.note:
             text = "".join(f"\n- {w}：{'、'.join(n)}" for w, n in why.items())
-            text = f"ⓘ 這些零件改畫簡化外形，正式模型要重建才會跟著變：\n{text}" if text else ""
+            text = f"ⓘ 簡化外形，模型待重建：\n{text}" if text else ""
             if text != self.cad_note.content:
                 self.cad_note.content = text
         return out
@@ -338,8 +356,7 @@ class Page:
         """擺上或收掉情境。道具避開預設位置的每個零件。"""
         for frame, _ in getattr(self, "drawn", {}).values():
             frame.remove()
-        self.drawn, self.stage, c = {}, None, self.c.place
-        room = self.use == "room"
+        self.drawn, self.stage = {}, None
         if self.use != "none":
             shapes, busy = self.c.shapes(self.c.defaults, self.base), []
             for s in shapes:
@@ -348,21 +365,22 @@ class Page:
                     busy += [((w := v @ R.T + t).min(0), w.max(0)) for _, v, _ in self.cad[s.name]]
                 elif isinstance(s, (Box, Rod, Part)):
                     busy += [extent([q]) for q in simple([s]) if isinstance(q, (Box, Rod))]
-            self.stage = scenery.build(self.use, *self.reach, self.c.view, floor=c.floor if room else None, space=c.space if room else None, night=self.sun == "night", busy=busy, props=c.props)
+            self.stage = scenery.of(self.c.place, self.use, *self.reach, self.c.view, self.sun, busy)
             self.drawn = scenery.add(self.server.scene, self.stage, self.unit)
         self._light()
         for e in self.edges:                              # 情境裡有影子和材質，不需要輪廓線
             e.visible = not self.stage
+        self.seen = None                                  # 關燈時畫面要發光
 
     def _light(self):
         if self.stage:
-            scenery.light(self.server.scene, self.stage, self.sun == "night", self.unit)
+            scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base))))
         else:
             look.lights(self.server.scene, np.array(self.c.view, float))
 
     def _eye(self, name):
         """(眼睛, 看哪裡, 視角)；離開是 None。"""
-        if name in (None, "離開"):
+        if name in ("", "離開"):
             return None
         if e := self.here.get(name):
             return e.at, e.look, e.fov
@@ -389,13 +407,12 @@ class Page:
                 cam.position = tuple(np.array(cam.position) + (now - was) * self.unit)       # look_at 會一起平移
 
     def _images(self, shapes):
-        """貼圖的平面：圖只送一次，之後只改位置和大小。"""
+        """貼圖的平面：圖只送一次，之後只改位置和大小。關燈時，它就是照亮房間的光。"""
         k = 0
         for s in shapes:
             if not (isinstance(s, Sheet) and s.image):
                 continue
             at, q, w, h = pose_of(s.corners)
-            at, w, h = at * self.unit, w * self.unit, h * self.unit
             old = self.images.get(k)
             if old is None or old[0] != s.image:
                 if s.image == "sample":
@@ -407,18 +424,39 @@ class Page:
                         raise CalcError(f"Sheet 的 image 讀不到：{e}") from None
                     im.thumbnail((1600, 1600))
                     a = np.asarray(im)
-                self.images[k] = s.image, self.server.scene.add_image(f"/calc_image/{k}", a, w, h, format="jpeg", jpeg_quality=90, cast_shadow=False, receive_shadow=False, wxyz=q, position=at)
-            else:
-                f = old[1]
-                f.position, f.wxyz = at, q
-                if abs(f.render_width - w) + abs(f.render_height - h) > 1e-9:
-                    f.render_width, f.render_height = float(w), float(h)
+                self._drop(k)
+                n = len(a)
+                rows = [(int(u), min(int(v) + 1, n)) for u, v in zip(*(lambda e: (e[:-1], e[1:]))(np.linspace(0, n, min(BANDS, n) + 1).round()))]      # 每條多一列，中間不會有縫
+                self.images[k] = old = s.image, a, [(u / n, v / n) for u, v in rows], [
+                    self.server.scene.add_image(f"/calc_image/{k}/{j}", a[u:v], 1.0, 1.0, format="jpeg", jpeg_quality=92, cast_shadow=False, receive_shadow=False) for j, (u, v) in enumerate(rows)]
+            for f, (p, wide, tall) in zip(old[3], strips(s.corners, old[2])):
+                size = float(wide * self.unit), float(tall * self.unit)
+                f.position, f.wxyz = p * self.unit, q
+                if (f.render_width, f.render_height) != size:
+                    f.render_width, f.render_height = size
+            dark = self.sun == "off" and self.stage is not None
+            state = (s.image, *np.round([*at, *q, w, h], 3)) if dark else None
+            if state != self.glows.get(k, (None,))[0]:
+                self._shine(k)
+                if dark:
+                    self.glows[k] = state, scenery.screen_light(self.server.scene, self.stage, f"/lights/screen{k}", old[1], s.corners, self.unit)
             k += 1
         for i in [i for i in self.images if i >= k]:
-            self.images.pop(i)[1].remove()
+            self._drop(i)
+
+    def _shine(self, k):
+        for light in self.glows.pop(k, (0, ()))[1]:
+            light.remove()
+
+    def _drop(self, k):
+        self._shine(k)
+        for f in self.images.pop(k, (0, 0, 0, ()))[3]:
+            f.remove()
 
     def _near_eye(self, s):
-        """在第一人稱時，眼睛那一點上的球、標籤和視線會擋在鏡頭前，不畫。"""
+        """在第一人稱時，輔助線不畫；眼睛那一點上的球、標籤和視線會擋在鏡頭前，也不畫。"""
+        if self.inside and isinstance(s, Line) and s.guide:
+            return True
         pts = {Ball: lambda: [s.at], Label: lambda: [s.at], Line: lambda: s.points}.get(type(s), list)()
         return any(np.linalg.norm(np.subtract(p, e)) < 60 for _, e in self.inside.values() for p in pts)
 
@@ -443,14 +481,14 @@ class Page:
             elif kind == "scenario":
                 self._scenario(*arg)
             elif kind == "save":
-                self.file_note.content = f"已存成 {self.c.save(self.values())}"
+                self.file_note.content = f"已存到 {self.c.save(self.values())}"
             elif kind == "download" and arg:
                 arg.send_file_download(f"params_{self.c.path.stem}.json", self.c.dumps(self.values()).encode(), save_immediately=True)
-                self.file_note.content = "已送到瀏覽器的下載資料夾"
+                self.file_note.content = "已下載"
             elif kind == "load":
                 v = self.c.read(arg[1], arg[0])
                 if t := self.c.blocked(self.c.run(v)):
-                    raise ConfigError(f"{arg[0]} 的數字實體做不到，沒有載入：{t}")
+                    raise ConfigError(f"無法載入 {arg[0]}：{t}")
                 self._set(v)
                 self.file_note.content = f"已載入 {arg[0]}"
         except (ConfigError, CalcError, OSError) as e:
@@ -458,7 +496,7 @@ class Page:
 
     def _scenario(self, client, name):
         s = self.c.scenarios[name]
-        use, sun = s.scene or self.use, s.light or self.sun
+        use, sun = s.scene or self.use, self.c.place.lit(s.light) if s.light else self.sun
         if (use, sun) != (self.use, self.sun):
             self.use, self.sun = use, sun
             self._restage()
@@ -467,7 +505,7 @@ class Page:
             self._set(self.c.resolve(to))
             self.stop = why
         self._update(self.good)                           # 先更新，眼睛才在新的位置
-        if client:
+        if client and s.eye is not None:                  # 沒寫 eye：留在原來的視角（在第一人稱裡開關燈）
             self._enter(client, s.eye)
 
     def values(self):
@@ -510,7 +548,7 @@ class Page:
             self.panel.visible = on
         if on and c.x in self.c.tied(v):
             i = self.c.inputs[c.x]
-            c.text.content, c.now = f"「{i.label}」要先勾「{self.c.inputs[i.until].label}」才能調", None
+            c.text.content, c.now = f"先開啟「{self.c.inputs[i.until].label}」", None
             return
         if not on or self.done.get(c.x) != self._others(c.x, v):      # 等橫軸的兩端算好
             return
@@ -566,7 +604,7 @@ class Page:
             self._span(s, lo, hi)
         if s.visible != (hi > lo):                        # 完全不能動的不顯示，下面會說明
             s.visible = hi > lo
-        hint = f"預設 {i.value:g}" + (f"。{i.note}" if i.note else "") + "".join(f"。{t} {u:g}：{w}" for t, u, w in (("目前下限", lo, a), ("目前上限", hi, b)) if w)
+        hint = f"預設 {i.value:g}" + (f"。{i.note}" if i.note else "") + "".join(f"。{t} {u:g}：{w}" for t, u, w in (("下限", lo, a), ("上限", hi, b)) if w)
         if s.hint != hint:
             s.hint = hint
         self._say()
@@ -576,10 +614,10 @@ class Page:
         if not getattr(self, "result", None):
             return
         bad, name = self.c.problems(self.result), lambda k: self.c.inputs[k].label
-        text = f"⛔ **到物理極限了，實體過不去**：{self.stop}\n\n" if self.stop else ""
-        text += "✓ 全部在合格範圍內" if not bad else f"⚠ **{len(bad)} 項超出範圍**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items())
+        text = f"⛔ **已到極限**：{self.stop}\n\n" if self.stop else ""
+        text += "✓ 合格" if not bad else f"⚠ **{len(bad)} 項超標**\n\n" + "\n".join(f"- {self.c.outputs[k].label} {t}" for k, t in bad.items())
         if stuck := [f"{name(k)}（{'；'.join(dict.fromkeys(w for w in (a, b) if w))}）" for k, (lo, hi, a, b) in self.ends.items() if not hi > lo]:
-            text += "\n\n現在不能動：" + "；".join(stuck)
+            text += "\n\n🔒 " + "；".join(stuck)
         if text != self.status.content:
             self.status.content = text
 
@@ -621,7 +659,7 @@ class Page:
             shapes = self.c.shapes(v, self.result)
         except CalcError as e:                            # 3D 留在上一個做得到的樣子
             self.result, self.text.content = None, ""
-            self.status.content = f"⚠ **這組數字算不出來**：{e}"
+            self.status.content = f"⚠ **無法計算**：{e}"
             return
         bad = self.c.problems(self.result)
         self._say()
@@ -640,7 +678,7 @@ class Page:
     def _table(self, bad):
         """選了的參數；超出範圍的一定顯示。和預設不同時，後面註明差多少。"""
         show = [k for k in self.c.outputs if self.picks[k].value or k in bad]
-        out, group = ["| 參數 | 數值 |\n|---|---|"], None
+        out, group = ["| 項目 | 數值 |\n|---|---|"], None
         for k in show:
             o = self.c.outputs[k]
             if o.group != group and len(show) > 10:           # 項目少就不分組
@@ -648,7 +686,7 @@ class Page:
             group = o.group
             d = round(self.result[k] - self.base[k], o.digits)
             out.append(f"| {'⚠ ' if k in bad else ''}{o.label} | {self.result[k]:.{o.digits}f} {o.unit}{f'（{d:+.{o.digits}f}）' if d else ''} |")
-        return "\n".join(out) + ("\n\n括號是和預設值的差" if any("（+" in t or "（-" in t for t in out) else "") if show else ""
+        return "\n".join(out) + ("\n\n（）與預設的差" if any("（+" in t or "（-" in t for t in out) else "") if show else ""
 
     def run(self):
         while True:

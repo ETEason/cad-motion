@@ -137,9 +137,9 @@ class Eyes:
     def __init__(self, server, names, events):
         g = server.gui
         self.server, self.was = server, {}                # 進去之前的視角
-        self.group = g.add_button_group("第一人稱", [*names, "離開"], hint="從使用者的眼睛看出去。進去後：拖曳＝轉頭，W A S D＝走動，Q E＝蹲低、站高，滾輪＝放大")
+        self.group = g.add_button_group("第一人稱", [*names, "離開"])
         self.group.on_click(lambda e: events.put(("eye", (e.client, e.target.value))) if e.client else None)
-        self.help = g.add_markdown("第一人稱：**拖曳**轉頭，**W A S D** 走動，**Q E** 高低，**滾輪**放大。", visible=False)
+        self.help = g.add_markdown("**拖曳** 轉頭　**WASD** 走動　**滾輪** 縮放\n\n**Space** 升高　**Shift** 降低", visible=False)
 
     def go(self, client, eye, M):
         """eye＝(眼睛, 看哪裡, 視角)；None＝離開。"""
@@ -155,12 +155,12 @@ class Eyes:
         self.help.visible = bool(self.was)
 
 
-def place_gui(server, events, use, light):
-    """選情境和光線的按鈕。"""
+def place_gui(server, events, place):
+    """選場景和光線的按鈕。place＝設定（config.Scene）。"""
     g = server.gui
-    b = g.add_button_group("情境", list(scenery.PLACES), hint="把模型放進書桌或房間，看實際擺起來的樣子。只影響顯示，不影響計算")
+    b = g.add_button_group("場景", list(scenery.PLACES), hint="只影響顯示")
     b.on_click(lambda e: events.put(("scene", scenery.PLACES[e.target.value])))
-    b = g.add_button_group("光線", list(scenery.LIGHTS), hint="選了情境才有作用")
+    b = g.add_button_group("光線", [k for k, v in scenery.LIGHTS.items() if place.window or v != "day"])
     b.on_click(lambda e: events.put(("light", scenery.LIGHTS[e.target.value])))
 
 
@@ -179,14 +179,14 @@ class App:
         self.typed: dict[str, float] = {}             # 每支滑桿最後一次被使用者改的時間
         self.late = False                             # 有滑桿等著改回極限
         self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
-        self.use, self.sun = cfg.scene.use, cfg.scene.light       # 情境、光線
+        self.use, self.sun = cfg.scene.use, cfg.scene.lit()       # 情境、光線
         self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
             self.pieces = load_pieces(cfg)
         except ConfigError as e:                      # 沒有 CAD 檔也能看，只要設定檔有寫重量
-            self.pieces, self.note = [], f"沒有載入 CAD，用簡化外形：{e}"
+            self.pieces, self.note = [], f"CAD 未載入，改用簡化外形：{e}"
             print(self.note, flush=True)
         self._build_gui(setup)
         self.load(self.setup_dd.value if self.setup_dd else None)
@@ -200,12 +200,13 @@ class App:
             self.setup_dd = g.add_dropdown("組態", names, initial_value=setup or names[0])
             self.setup_dd.on_update(lambda _: self.events.put(("setup", self.setup_dd.value)))
         if self.cfg.scenarios:
-            b = g.add_button_group("使用情境", list(self.cfg.scenarios))
+            b = g.add_button_group("情境", list(self.cfg.scenarios))
             b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
+        self.eyes = Eyes(self.server, list(self.cfg.eyes) or ["正面"], self.events)
         self.sliders = {}
         for k, d in self.cfg.drives.items():
             slider = d.joint in self.cfg.joints and self.cfg.joints[d.joint].type == "slider"
-            s = g.add_slider(f"{d.label or k}（{'mm' if slider else '度'}）", 0.0, 1.0, 0.1, 0.0)
+            s = g.add_slider(f"{d.label or k}（{'mm' if slider else '°'}）", 0.0, 1.0, 0.1, 0.0)
             s.precision = 2                            # 兩端是極限，不一定是整數
             s.on_update(lambda e, k=k: None if e.client is None else self.events.put(("drive", (k, float(e.target.value)))))      # 只收使用者拉的；值先記下，移動中滑桿會被程式改
             self.sliders[k] = s
@@ -214,32 +215,28 @@ class App:
             b.on_click(lambda e: self.events.put(("pose", e.target.value)))
         if self.cfg.motions:
             names = {(m.label or k): k for k, m in self.cfg.motions.items()}
-            b = g.add_button_group("播放動作", [*names, "停止"])
+            b = g.add_button_group("動作", [*names, "停止"])
             b.on_click(lambda e: self.events.put(("play", names.get(e.target.value))))
-        self.mode = g.add_checkbox("物理模式（重力＋拖拉）", False)
+        self.mode = g.add_checkbox("物理模式", False, hint="重力、碰撞；Ctrl＋右鍵拖零件")
         self.mode.on_update(lambda _: self.events.put(("mode", self.mode.value)))
-        self.reset_btn = g.add_button("回到開始物理前的姿勢", visible=False)
+        self.reset_btn = g.add_button("重設", visible=False)
         self.reset_btn.on_click(lambda _: self.events.put(("reset", None)))
-        with g.add_folder("情境和視角"):
-            place_gui(self.server, self.events, self.use, self.sun)
-            self.eyes = Eyes(self.server, list(self.cfg.eyes) or ["站在前面"], self.events)
-        with g.add_folder("畫面", expand_by_default=False):
+        self.table = g.add_markdown("")
+        with g.add_folder("外觀", expand_by_default=False):
+            place_gui(self.server, self.events, self.cfg.scene)
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", BACKGROUNDS[e.target.value])))
-            self.bg = g.add_rgb("自訂背景色", _rgb(self.cfg.view.background))
+            self.bg = g.add_rgb("自訂", _rgb(self.cfg.view.background))
             self.bg.on_update(lambda _: None if self._syncing else self.events.put(("background", None)))
-            self.show_cad = g.add_checkbox("CAD 外形", bool(self.pieces), visible=bool(self.pieces))
+            self.show_cad = g.add_checkbox("CAD 模型", bool(self.pieces), visible=bool(self.pieces))
             self.show_cad.on_update(lambda _: self.events.put(("shapes", None)))
-            self.show_col = g.add_checkbox("顯示碰撞形狀", False)
+            self.show_col = g.add_checkbox("碰撞形狀", False)
             self.show_col.on_update(lambda _: self.events.put(("shapes", None)))
-        self.table = g.add_markdown("")
-        with g.add_folder("說明", expand_by_default=False):
-            g.add_markdown("**姿勢模式**：滑桿由精確求解器算出整組位置。滑桿兩端就是目前的物理極限（止擋、行程、零件相碰），會跟著其他滑桿變；滑鼠停在名稱上會說明是什麼擋住的。現在不能動的滑桿不顯示。游標放在滑桿上可以用滾輪調（按住 Shift 一次一小格），點過滑桿後也能用方向鍵；要用方向鍵轉視角，先點一下 3D 畫面。\n\n"
-                           "**物理模式**：從目前姿勢放開。按住 Ctrl＋滑鼠右鍵拖零件；加 Shift 改在水平面移動。"
-                           "選了情境時，桌上的書、杯子這些道具也能拖、會掉落。位置以姿勢模式為準，物理模式的迴路會有小殘差。")
+        with g.add_folder("操作說明", expand_by_default=False):
+            g.add_markdown("- 滑桿：滾輪調整，Shift 微調；兩端是目前的極限\n- 視角：拖曳旋轉，右鍵平移；點一下畫面後可用方向鍵\n- 物理模式：Ctrl＋右鍵拖零件和道具，加 Shift 改成水平移動\n- 🔒：目前被擋住、不能動的部分")
         with g.add_folder("假設值", expand_by_default=False):
             g.add_markdown("\n".join(f"- {a}" for a in self.cfg.assumptions()) or "沒有")
-        with g.add_folder("物理極限", expand_by_default=False):
+        with g.add_folder("極限", expand_by_default=False):
             self.limits = g.add_markdown("")
 
     # ---- 模型 ----
@@ -318,8 +315,7 @@ class App:
                 self.note = f"情境的家具沒有載入：{e}"
         solid = [q for s, P in zip(c.models, self.furniture) if not s.setups or self.mech.setup_name in s.setups for q in P]
         lo, hi = self._occupied()
-        return scenery.build(self.use, lo, hi, self._view(), floor=c.floor if self.use == "room" else None, space=c.space if self.use == "room" else None, night=self.sun == "night",
-                             busy=[(q.v.min(0), q.v.max(0)) for q in solid], props=c.props), solid if self.use == "room" else []
+        return scenery.of(c, self.use, lo, hi, self._view(), self.sun, [(q.v.min(0), q.v.max(0)) for q in solid]), solid if self.use == "room" else []
 
     def _add_stage(self, solid):
         self.props = {}
@@ -348,12 +344,12 @@ class App:
 
     def _lights(self):
         if self.stage:
-            scenery.light(self.server.scene, self.stage, self.sun == "night", M)
+            scenery.light(self.server.scene, self.stage, self.sun, M)
         else:
             look.lights(self.server.scene, self._view())
 
     def _eye(self, name):
-        if name == "離開":
+        if name in ("", "離開"):
             return None
         if e := self.cfg.eyes.get(name):
             return e.at, e.look, e.fov
@@ -370,7 +366,7 @@ class App:
             d, size = d / np.linalg.norm(d), np.linalg.norm(hi - lo)
             right = np.cross([0, 0, 1.0], d)
             mid = (lo + hi) / 2 + 0.2 * size * right / max(np.linalg.norm(right), 1e-6)     # 模型偏左，不被右邊的面板蓋住
-            cam.look_at, cam.position = tuple(mid), tuple(mid + (max(2.6 * size, 0.8) if self.use == "desk" else 1.8 * size) * d)
+            cam.look_at, cam.position = tuple(mid), tuple(scenery.clear(self.stage, (mid + (max(2.6 * size, 0.8) if self.use == "desk" else 1.8 * size) * d) / M) * M)
             return
         pts = np.array([*self.mech._at.values(), *(l.at for l in self.cfg.loops)]) * M
         mid, size = (pts.min(0) + pts.max(0)) / 2, max(self.mech.length * M, 0.05)
@@ -520,7 +516,7 @@ class App:
             now = self.mech.setup_name
             if now and not fits(now) and (other := next(filter(fits, self.cfg.setups), None)):
                 self._switch(other)
-                self.status = f"「{now}」做不到「{arg}」，已換到「{other}」"
+                self.status = f"已換到「{other}」"
             self.set_mode(False)
             to = self.mech.named(arg)
             self.target, self.final, self.goal = dict(to), to, dict(to)
@@ -537,7 +533,7 @@ class App:
 
     def _scenario(self, client, name):
         s = self.cfg.scenarios[name]
-        use, sun, setup = s.scene or self.use, s.light or self.sun, s.setup or self.mech.setup_name
+        use, sun, setup = s.scene or self.use, self.cfg.scene.lit(s.light) if s.light else self.sun, s.setup or self.mech.setup_name
         if (use, sun, setup) != (self.use, self.sun, self.mech.setup_name):
             self.use, self.sun = use, sun
             if setup != self.mech.setup_name:
@@ -546,8 +542,8 @@ class App:
                 self._restage()
         if s.pose:
             self.handle("pose", s.pose)
-        if client:
-            self.eyes.go(client, self._eye(s.eye or "離開"), M)
+        if client and s.eye is not None:               # 沒寫 eye：留在原來的視角
+            self.eyes.go(client, self._eye(s.eye), M)
 
     def _switch(self, setup):
         self.setup_dd.value = setup
@@ -673,15 +669,15 @@ class App:
                 diff = {}
             rows += [f"| {m.label or n} | {mine[n]:.2f}{u(m)} | {diff[n]:+.3f} |" if n in diff else f"| {m.label or n} | {mine[n]:.2f}{u(m)} | — |"
                      for n, m in self.cfg.measures.items() if n in mine]
-            head = "| 物理模式 | 目前 | 和精確解差 |\n|---|---|---|\n"
-            tail = f"\n\n迴路殘差 {self.phys.closure():.3f} mm"
+            head = "| 項目 | 數值 | 誤差 |\n|---|---|---|\n"
+            tail = f"\n\n接點誤差 {self.phys.closure():.3f} mm"
         else:
             v = self.mech.measures()
-            rows = [f"| {m.label or n} | {v[n]:.2f}{u(m)} |" for n, m in self.cfg.measures.items() if n in v]
-            head = "| 精確解 | 數值 |\n|---|---|\n"
-            tail = f"\n\n封閉誤差 {self.mech.pose.closure:.1e} mm"
+            rows = [f"| {m.label or n} | {round(v[n], 2) + 0.0:.2f}{u(m)} |" for n, m in self.cfg.measures.items() if n in v]
+            head = "| 項目 | 數值 |\n|---|---|\n"
+            tail = f"\n\n接點誤差 {gap:.3f} mm" if (gap := self.mech.pose.closure) > 5e-4 else ""       # 正常是 0，不用顯示
         if self.stuck and not self.physics_on:
-            tail += "\n\n現在不能動：" + "；".join(self.stuck)
+            tail += "\n\n🔒 " + "；".join(self.stuck)
         text = head + "\n".join(rows) + tail + "".join(f"\n\n{x}" for x in (self.status, self.note) if x)
         if text != self.table.content:
             self.table.content = text

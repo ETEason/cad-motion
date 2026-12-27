@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.3.0.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.0.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -73,16 +73,20 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    ```bash
    cad-motion view mechanism.toml --port 8090      # http://127.0.0.1:8090
    ```
-   滑桿兩端會自動等於**目前**的物理極限，跟著其他滑桿即時變；現在不能動的滑桿不顯示，下面寫原因。
+   滑桿兩端會自動等於**目前**的物理極限，跟著其他滑桿即時變；現在不能動的滑桿不顯示，下面用 🔒 寫原因。
    所以極限和 `stops`、`note` 的原因寫對，畫面就不會出現拉得到卻做不到的位置；不要另外寫死滑桿範圍。
    告訴使用者：游標放在滑桿上可以用滾輪調（Shift 一次一小格）；點一下 3D 畫面後，方向鍵才是轉視角；說明停在名稱上才出現，調的時候不會跳出來。
 
 6. **放進使用情境**（可省略；給人看成品、或要判斷使用時的視線和擺放時才寫）：設定檔加 `[scene]`、`[eyes]`、`[scenarios]`，計算頁用 `SCENE`、`Eye`、`SCENARIOS`。
    - 桌上的東西用 `desk`，掛在牆上、門上或人會走動的用 `room`；家具有 CAD 就寫 `[[scene.models]]`，不要另外寫程式畫。
+   - 房間照實際的樣子寫：家具靠哪面牆（`space`）、天花板高（`height`）、有沒有窗（`window`）、燈在哪（`lamp`）。不知道的先問或標明是估計。
    - `eyes` 寫使用者真的會待的位置（坐著、躺著、站著）；`scenarios` 只做 2～4 個，每個對應一種實際用法。
+   - 看螢幕、投影用 `light = "off"`：房間只有畫面照出來的光。
    - 情境不影響求解、極限和干涉。道具只有 `view` 的物理模式能拖；計算頁的道具只是擺設。沒寫 `collision` 的零件用凸包碰道具，凹處會被填滿。
    - 畫面由看網頁那台電腦的 GPU 即時畫，不用事先算圖；物理用執行工具那台的 CPU。
-   - 告訴使用者：按「使用情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，Q E＝高低，滾輪＝放大，按「離開」回來。
+   - 告訴使用者：按「使用情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，空白鍵＝升高，Shift＝降低，滾輪＝放大，按「離開」回來。
+
+**畫面上的名稱要短**，像一般 App：按鈕、情境、眼睛、滑桿 2～5 個字（「觀影」「開燈」「重設」），不寫句子、不寫操作說明；分組已經說過的不重複；單位寫 `°`、`mm`；細節放 `note`、`about`，游標停在名稱上才看得到。
 
 `check` 通過不代表設定正確。至少做一項獨立核對：手算、原始碼的公式，或把某個姿勢直接用 CAD 建出來比。
 
@@ -120,7 +124,7 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 「已經是關節…的 child」「關節繞成一圈」 | 封閉機構多了一個連接；把其中一個改寫成 `[[loops]]` |
 | 「沒有經由關節連到固定件」 | 漏了關節；不會動的零件寫 `fixed = true`，或用 `type = "fixed"` 接到別的零件 |
 | 「labels…沒有對應的零件」 | 名稱不對；訊息會列出最接近的名稱 |
-| 「到物理極限了：…」 | 正常：訊息說明是什麼擋住的。覺得不該停在那裡，就用 `limits` 核對，不要直接把 `range` 放寬 |
+| 「已到極限：…」 | 正常：訊息說明是什麼擋住的。覺得不該停在那裡，就用 `limits` 核對，不要直接把 `range` 放寬 |
 | 「每個會動的關節都要寫實際的極限」 | 0.1 版的設定檔沒有寫；用 `limits` 找出數字再補上 |
 | 求解失敗、停在某個角度（死點） | 那個姿勢真的到不了（縮小 `range`），或 `at`／`axis` 抄錯：先看參考姿勢的封閉誤差 |
 | 死點餘裕接近 0 | 連桿快拉成一直線，位置對誤差很敏感；避開那一段或換驅動 |

@@ -312,13 +312,19 @@ class SceneModel(Source):
     setups: list[str] = []                     # 只在這些組態出現；省略＝都在
 
 
+Light = Literal["day", "on", "off", "night"]
+
+
 class Scene(_Strict):
     """使用情境。只影響顯示和物理模式的道具。"""
 
     use: Literal["none", "desk", "room"] = "none"     # 打開頁面時用哪一個；畫面上隨時可以換
-    light: Literal["day", "night"] = "day"
+    light: Light = "day"
+    window: bool = True                        # 沒有窗戶時沒有白天，只分開燈、關燈
     floor: float | None = None                 # 桌面或地板的高度；省略＝機構最低的地方
+    height: float | None = Field(None, gt=0)   # 房間：天花板離地板多高；省略＝自動
     space: tuple[Range, Range] | None = None   # 房間的範圍 [[x0, y0], [x1, y1]]；省略＝自動
+    lamp: tuple[float, float] | None = None    # 房間：60 × 60 cm 方形頂燈的中心 [x, y]；省略＝房間中間
     props: bool = True                         # 書、杯子、盆栽這些道具
     models: list[SceneModel] = []
 
@@ -326,7 +332,14 @@ class Scene(_Strict):
     def _order(self):
         if self.space and any(a >= b for a, b in zip(*self.space)):
             raise ValueError("space 要寫成 [[小 x, 小 y], [大 x, 大 y]]")
+        if self.space and self.lamp and not all(a <= v <= b for a, v, b in zip(self.space[0], self.lamp, self.space[1])):
+            raise ValueError("lamp 要在 space 裡面")
         return self
+
+    def lit(self, light=None) -> str:
+        """day、on、off 其中一個。night 是舊寫法，等於 on；沒有窗戶時白天就是開燈。"""
+        v = light or self.light
+        return "on" if v == "night" or (v == "day" and not self.window) else v
 
 
 class Eye(_Strict):
@@ -349,8 +362,8 @@ class Scenario(_Strict):
     setup: str | None = None
     pose: str | None = None
     scene: Literal["none", "desk", "room"] | None = None
-    light: Literal["day", "night"] | None = None
-    eye: str | None = None
+    light: Light | None = None
+    eye: str | None = None                     # "" ＝離開第一人稱
 
 
 class Config(_Strict):
@@ -497,7 +510,7 @@ class Config(_Strict):
             out += [f"scene.models[{i}].setups：沒有組態「{k}」" for k in s.setups if k not in self.setups]
         for n, s in self.scenarios.items():
             for k, v, have in (("setup", s.setup, self.setups), ("pose", s.pose, self.poses), ("eye", s.eye, self.eyes)):
-                if v is not None and v not in have:
+                if v is not None and v not in have and (v or k != "eye"):
                     out.append(f"scenarios.{n}.{k}：沒有「{v}」；有的是 {'、'.join(have) or '（沒有）'}")
         return out
 

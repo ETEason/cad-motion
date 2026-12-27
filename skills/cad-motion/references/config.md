@@ -133,9 +133,12 @@ background = "#2B2F36"
 # ---- 使用情境：只影響顯示和物理模式的道具，不影響求解、極限、干涉 ----
 [scene]
 use = "room"                                  # 打開頁面時用哪個：none、desk（書桌）、room（房間）；畫面上可以換
-light = "day"                                 # day、night
+light = "day"                                 # day（白天）、on（開燈）、off（關燈：只剩發光的畫面照亮四周）
+window = true                                 # false＝沒有窗戶，也就沒有白天
 floor = 0                                     # 房間地板的高度；省略＝機構最低的地方。書桌一定貼著機構最低點
-space = [[-1500, -400], [1500, 3000]]         # 房間範圍 [[x0, y0], [x1, y1]]；省略＝自動
+height = 2600                                 # 天花板離地板；省略＝自動
+space = [[-1500, -400], [1500, 3000]]         # 房間範圍 [[x0, y0], [x1, y1]]；省略＝自動。家具要靠牆，就把牆設在家具的邊上
+lamp = [300, 1500]                            # 60 × 60 cm 方形頂燈的中心；省略＝房間中間
 props = true                                  # 書、杯子、盆栽這些道具；物理模式可以拖、會掉落
 [[scene.models]]                              # 房間裡的家具，用現成的 CAD；當背景，道具會碰到它
 step = "room.step"                            # 寫法同 source（step／stl、labels、scale、rotate、move）
@@ -143,16 +146,16 @@ labels = ["Shelf *"]
 color = "#C4A27A"
 look = "wood"
 setups = ["長桿"]                             # 只在這些組態出現；省略＝都在
-[eyes."坐在床上"]                             # 第一人稱：眼睛在哪、看哪裡、垂直視角（度）。都沒寫時給一個「站在前面」
+[eyes."床上"]                             # 第一人稱：眼睛在哪、看哪裡、垂直視角（度）。都沒寫時給一個「正面」
 at = [0, 2500, 900]
 look = [0, 0, 1700]
 fov = 65
-[scenarios."使用中"]                          # 一鍵切換；有寫的才換，沒寫 eye 就離開第一人稱
+[scenarios."使用中"]                          # 一鍵切換；有寫的才換；eye = "" 是離開第一人稱
 setup = "長桿"
 pose = "收起"
 scene = "room"
-light = "night"
-eye = "坐在床上"
+light = "off"
+eye = "床上"
 ```
 
 ## 物理極限怎麼訂

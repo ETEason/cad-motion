@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from cad_motion import scenery
-from cad_motion.config import ConfigError, load, parse
+from cad_motion.config import ConfigError, Scene, load, parse
 from cad_motion.physics import Physics
 from cad_motion.solver import Mechanism
 
@@ -74,7 +74,49 @@ def test_props_hit_the_mechanism():
     assert min(low) > top - 1.5 and low[-1] < 55
 
 
+def test_room_without_window_keeps_height_and_lamp():
+    s = scenery.build("room", (-100, 0, 1500), (100, 200, 1900), (1, 1, 0.4), floor=0, space=((-600, -600), (2000, 3000)), height=2400, lamp=(800, 1300), window=False, light="on")
+    lamp = next(i for i in s.items if i.name == "頂燈")
+    assert s.window is None and not any(i.name == "窗" for i in s.items) and s.top == 2400
+    v = np.concatenate([m.v for m in lamp.meshes]) + lamp.at
+    assert v.mean(0)[:2] == pytest.approx((800, 1300), abs=1) and 2300 < v[:, 2].min() < v[:, 2].max() <= 2401
+    assert max(m.glow for m in lamp.meshes) == 1
+    off = scenery.build("room", (-100, 0, 1500), (100, 200, 1900), (1, 1, 0.4), floor=0, window=False, light="off")
+    assert max(m.glow for i in off.items for m in i.meshes) == 0                    # 關燈：沒有東西在發光
+    assert scenery.clear(s, (500, 500, 2390))[2] == 2100 and scenery.clear(s, (500, 500, 1500))[2] == 1500
+
+
+def test_light_names():
+    room = lambda **k: Scene(use="room", **k)
+    assert [room().lit(v) for v in ("day", "night", "on", "off")] == ["day", "on", "on", "off"]
+    assert room().lit() == "day" and room(window=False).lit() == "on" and room(window=False, light="off").lit() == "off"
+
+
+@pytest.mark.parametrize("top", [800, 1000, 1040])
+def test_projected_image_follows_the_trapezoid(top):
+    """和直接用投影（相似三角形）算的比：圖片上每一列打在哪個高度、多寬。"""
+    from cad_motion.calc_page import strips
+
+    low, high = 900.0, 500.0
+    corners = [(-low / 2, 0, 0), (low / 2, 0, 0), (top / 2, 0, high), (-top / 2, 0, high)]
+    e = np.linspace(0, 1, 33)
+    S = strips(corners, list(zip(e, e[1:])))
+    assert sum(h for *_, h in S) == pytest.approx(high)
+    near, far = 1000.0, 1000.0 * top / low                                          # 寬度和距離成正比
+    for (at, w, h), a, b in zip(S, e, e[1:]):
+        edge = []
+        for row in (b, a):
+            # 從光源看，圖片上等距的方向和斜面相交
+            down, up = np.array([near, 0.0]), np.array([far, high])                 # (離光源, 斜面上的高度)
+            k = 1 - row
+            s = k * near / (far - k * (far - near))
+            q = down + s * (up - down)
+            edge.append((q[1], low * q[0] / near))
+        assert at[2] == pytest.approx(np.mean([z for z, _ in edge])) and h == pytest.approx(edge[1][0] - edge[0][0]) and w == pytest.approx(np.mean([x for _, x in edge]))
+
+
 @pytest.mark.parametrize("change, message", [
+    ({"scene": {"space": [[0, 0], [9, 9]], "lamp": [10, 0]}}, "lamp 要在 space 裡面"),
     ({"scenarios": {"a": {"setup": "x"}}}, "scenarios.a.setup：沒有「x」"),
     ({"scenarios": {"a": {"eye": "x"}}}, "scenarios.a.eye：沒有「x」"),
     ({"scene": {"use": "moon"}}, "scene.use"),

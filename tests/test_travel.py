@@ -135,11 +135,11 @@ def test_choose_what_to_show(make, server):
     for _ in range(200):
         p.tick()
     assert "夾角" in p.text.content and "⚠" not in p.text.content
-    assert p.panel.visible and (p.chart.xs[0], p.chart.xs[-1]) == (1, pytest.approx(7)) and "現在 90.0" in p.chart.text.content
+    assert p.panel.visible and (p.chart.xs[0], p.chart.xs[-1]) == (1, pytest.approx(7)) and "**夾角** 90.0" in p.chart.text.content
     p.chart.pick.value = "周長"
     for _ in range(200):
         p.tick()
-    assert "在 8.0～14.0 mm 之間" in p.chart.text.content
+    assert "範圍 8.0～14.0" in p.chart.text.content
 
 
 def test_calc_page_shows_only_possible_values(make, server, monkeypatch):
@@ -163,10 +163,10 @@ def test_calc_page_shows_only_possible_values(make, server, monkeypatch):
                 assert not c.stopped({**p.good, n: end}), (n, end)
     p.sliders["c"].value = 9.0                                            # 在數字框打超過的數字：先停在極限，停止打字後才改數字框
     p.tick()
-    assert p.sliders["c"].value == 9 and p.good["c"] <= p.sliders["c"].max and "到物理極限了" in p.status.content
+    assert p.sliders["c"].value == 9 and p.good["c"] <= p.sliders["c"].max and "已到極限" in p.status.content
     monkeypatch.setattr("cad_motion.calc_page.TYPING", 0)
     p.tick()
-    assert p.sliders["c"].value == p.good["c"] and "到物理極限了" in p.status.content
+    assert p.sliders["c"].value == p.good["c"] and "已到極限" in p.status.content
     settle()
     p.sliders["c"].value = 4.0
     settle()
@@ -209,7 +209,7 @@ def test_viewer_sliders_follow_the_limits(server, monkeypatch):
     assert arm.visible and not app.reset_btn.visible
     app._switch("插銷固定")
     app.report()
-    assert arm.visible and not bolt.visible and "現在不能動：插銷（" in app.table.content and "卡榫" in app.table.content
+    assert arm.visible and not bolt.visible and "🔒 插銷（" in app.table.content and "卡榫" in app.table.content
 
 
 def test_typing_while_the_mechanism_is_still_moving(server, monkeypatch):
@@ -282,7 +282,7 @@ def test_switch_that_cannot_be_turned_is_greyed(make, server):
     assert c.reach(c.defaults, {**c.defaults, "hold": 1})[0]["hold"] == 0
     p = Page(c, server)
     p.tick()
-    assert p.sliders["hold"].disabled and "現在不能動：固定（周長 要 ≤ 50（碰到牆））" in p.status.content
+    assert p.sliders["hold"].disabled and "🔒 固定（周長 要 ≤ 50（碰到牆））" in p.status.content
 
 
 @pytest.mark.parametrize("swap, message", [(("0, 0, 1, switch=True", "0, 0, 5, switch=True"), "下限、上限要寫 0、1"), (('until="hold"', 'until="a"'), "switch=True 的輸入"), (('follow="c", ', ""), "一起寫")])

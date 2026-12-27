@@ -115,6 +115,13 @@ class Page:
         self.p.mouse.wheel(0, -300)
         self.p.wait_for_timeout(400)
         d = self.cam()
+        self.click(eye, 900)                                   # 焦點留在按鈕上：空白鍵不能再按到它
+        lift = [self.cam()[0]]
+        for key in ("Space", "Shift", "q"):
+            self.p.keyboard.press(key, delay=500)
+            self.p.wait_for_timeout(500)
+            lift.append(self.cam()[0])
+        self.lift = [v - u for u, v in zip(lift, lift[1:])]    # 空白鍵、Shift、Q 各讓眼睛移動多少
         self.click("離開", 900)
         e = self.cam()
         turned = float(np.degrees(np.arctan2(a[1][1], a[1][0]) - np.arctan2(b[1][1], b[1][0])))
@@ -146,7 +153,7 @@ def bound(port):
 
 
 @contextmanager
-def opened(config, port, cmd="view", ready="精確解"):
+def opened(config, port, cmd="view", ready="數值"):
     srv = subprocess.Popen([sys.executable, "-m", "cad_motion.cli", cmd, str(config), "--port", str(port)], stdout=subprocess.DEVNULL)
     try:
         for _ in range(120):

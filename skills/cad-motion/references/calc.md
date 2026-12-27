@@ -27,11 +27,11 @@ def scene(p, r):                                                          # 可�
     changed = "" if p.arm == 100 else f"力臂改成 {p.arm:g}（模型是 100）"
     return [Part("arm", deg=0, about=(0, 0, 0), axis=(0, 1, 0), shift=(0, 0, 0),    # 從 STEP 裡的位置：先繞 about 轉，再移動 shift
                  instead=[Rod((0, 0, 0), r.tip, 10, "#F28C28")], why=changed),
-            Eye("坐著看", at=(50, -600, 400), look=r.tip)]                 # 第一人稱的眼睛，會跟著滑桿移動
+            Eye("坐姿", at=(50, -600, 400), look=r.tip)]                 # 第一人稱的眼睛，會跟著滑桿移動
 
 VIEW = (1, 1, 0.5)                                                        # 從哪個方向看
-SCENE = Scene(use="desk", light="day")                                    # 使用情境：none、desk、room；room 可以加 floor=0、space=((x0, y0), (x1, y1))
-SCENARIOS = {"最重": Scenario({"load": 40}, light="night", eye="坐著看")}   # 一鍵切換：輸入、scene、light、eye，有寫的才換
+SCENE = Scene(use="desk", light="day")                                    # 使用情境：none、desk、room；其他欄位（window、height、space、lamp…）同 config.md 的 [scene]
+SCENARIOS = {"最重": Scenario({"load": 40}, light="off", eye="坐姿")}    # 一鍵切換：輸入、scene、light（day、on、off）、eye；有寫的才換，eye="" 是離開第一人稱
 ```
 
 - **物理極限一定要寫 `stop=True`**：行程到底、撞到東西、夾不住。只是不理想的（畫質、餘裕偏小）不要寫，讓使用者看得到差多少。
@@ -42,6 +42,6 @@ SCENARIOS = {"最重": Scenario({"load": 40}, light="night", eye="坐著看")}  
 - 圖表預設收起來。它回答「拉這支滑桿，某個數值變多快、離界線多遠」，挑尺寸時才需要；一次一張，數值和滑桿都可以換。
 - `why` 有字：這個零件改畫 `instead`，並在畫面上說明。STEP 檔不存在時，也會自動改畫 `instead`。
 - 同一個 `Part` 名稱在一次 `scene` 裡只能出現一次；沒出現的不顯示。
-- 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width)`、`Sheet(corners, color)`、`Sheet(四個角, image="sample")`（螢幕或投影畫面；也可給圖檔路徑）、`Ball(at, r, color)`、`Label(text, at)`。
+- 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width, guide=False)`（`guide=True`＝光路、視線這種輔助線，第一人稱時不畫）、`Sheet(corners, color)`、`Sheet(四個角, image="sample")`（螢幕或投影畫面；也可給圖檔路徑。上下寬不同時照投影的梯形畫；關燈時由它照亮房間）、`Ball(at, r, color)`、`Label(text, at)`。
 - 命令列：`--print` 只印數值、`--set 名稱=數字 …`、`--export a.json`、`--params a.json`。
 - 畫面匯出的 JSON 存在計算檔旁的 `out/`，不會覆蓋舊檔。

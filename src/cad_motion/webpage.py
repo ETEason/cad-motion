@@ -70,20 +70,46 @@ SCRIPT = r"""
 
   // 第一人稱：Python 把「最近」和「最遠」的距離設成一樣（scenery.enter），視點就只剩轉頭。
   // 這時拖曳、方向鍵的方向要反過來，走路速度由那個距離換算，滾輪改成放大縮小。
-  let cam = null, app = null;
+  let cam = null, app = null, raise = null;
   const inside = () => cam && cam.minDistance > 0.999 * cam.maxDistance;
   globalThis.__cadCam = (c, a) => {
     cam = c;
     app = a;
     globalThis.__cadCam.now = () => ({ at: c.getPosition().toArray(), look: c.getTarget().toArray(), fov: c.camera.fov, inside: inside() });     // 檢查用
     const { rotate, truck, forward, elevate } = c;
+    raise = (d) => elevate.call(c, d, false);
     c.rotate = (x, y, t) => (inside() ? rotate.call(c, -0.45 * x, -0.45 * y, t) : rotate.call(c, x, y, t));
     const pace = (t) => (inside() && !t ? 60 * c.maxDistance : 1);        // 滑鼠拖的（t 是 true）不變；按鍵原本每秒 2 單位，換成每秒 1.2 m
     c.truck = (x, y, t) => truck.call(c, x * pace(t), y * pace(t), t);
     c.forward = (d, t) => forward.call(c, d * pace(t), t);
-    c.elevate = (d, t) => elevate.call(c, d * pace(t), t);
+    c.elevate = (d, t) => (inside() ? Promise.resolve() : elevate.call(c, d, t));      // Q、E：第一人稱改用空白鍵、Shift
     return c;
   };
+  // 第一人稱：空白鍵升高、Shift 降低，每秒 1.2 m
+  const LIFT = { Space: 1, ShiftLeft: -1, ShiftRight: -1 }, held = new Set();
+  let over = null, last = 0;
+  const rise = (t) => {
+    if (!held.size || !inside()) { held.clear(); return; }
+    const way = Math.sign([...held].reduce((s, k) => s + LIFT[k], 0));
+    if (way) { raise(way * 120 * cam.maxDistance * Math.min(0.05, Math.max(0, t - last) / 1000)); app.requestRender(); }
+    last = t;
+    requestAnimationFrame(rise);
+  };
+  addEventListener('pointermove', (e) => { over = e.target; }, true);
+  addEventListener('keydown', (e) => {
+    if (!LIFT[e.code] || !inside() || (e.target instanceof Element && e.target.closest('input:not([type=checkbox]), textarea'))) return;
+    if (e.code !== 'Space' && rowOf(over)) return;                   // 游標在滑桿上：Shift 是微調
+    e.preventDefault();                                              // 不要按到剛才點過的按鈕
+    e.stopPropagation();
+    if (!held.size) { last = performance.now(); requestAnimationFrame(rise); }
+    held.add(e.code);
+  }, true);
+  addEventListener('keyup', (e) => {
+    if (!held.delete(e.code)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  addEventListener('blur', () => held.clear());
   addEventListener('wheel', (e) => {
     if (!inside() || !(e.target instanceof HTMLCanvasElement)) return;
     e.preventDefault();
