@@ -3,6 +3,7 @@
 uv run --extra cad python checks/example.py
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -89,7 +90,7 @@ def update():
     go = lambda: run("update", d / "mechanism.toml", "--setup", "正常")
     first, a = go()
     (d / "model.py").write_text((EX / "model.py").read_text(encoding="utf-8").replace("R, L = 25.0", "R, L = 27.0"), encoding="utf-8")
-    subprocess.run([sys.executable, "model.py"], cwd=d, check=True, capture_output=True)
+    subprocess.run([sys.executable, "model.py"], cwd=d, check=True, capture_output=True, env=os.environ | {"CADGEN_DAEMON": "0"})      # 不留下背景程式
     moved, b = go()
     shutil.copyfile(EX / "crank_press.step", d / "crank_press.step")
     again, c = go()

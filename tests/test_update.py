@@ -1,4 +1,5 @@
 """模型改了之後：轉軸移走要停下來並說出新位置；沒變不重做；撞到、改名、多零件都要抓到。"""
+import os
 import re
 import shutil
 import subprocess
@@ -32,7 +33,7 @@ def models(tmp_path_factory):
             text = text.replace(a, b)
         (d / n).mkdir()
         (d / n / "model.py").write_text(text, encoding="utf-8")
-        run[n] = subprocess.Popen([sys.executable, "model.py"], cwd=d / n, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        run[n] = subprocess.Popen([sys.executable, "model.py"], cwd=d / n, env=os.environ | {"CADGEN_DAEMON": "0"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     for n, p in run.items():
         text = p.communicate()[0].decode()
         assert p.returncode == 0, text
