@@ -128,7 +128,7 @@ class Sheet:
     color: str = "#FFFFFF"
     opacity: float | None = None
     image: str | None = None                # 貼一張圖（螢幕、投影畫面）：相對於計算檔的路徑，或 "sample"＝內建示範影像。
-    #                                         corners 要是 4 點：左下、右下、右上、左上；上下寬不同時照投影的梯形畫
+    #                                         corners 要是 4 點：左下、右下、右上、左上；四邊不平行時照投影變形
 
 
 @dataclass(frozen=True)

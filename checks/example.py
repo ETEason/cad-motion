@@ -129,6 +129,26 @@ def view():
                 ("操作介面", bound(8097) == ["127.0.0.1:8097"] and abs(n - x_of(120)) < 0.01 and d > 2000, f"拉到 120°：滑塊位置 {n}（解析解 {x_of(120):.3f}），畫面有 {d} 像素改變")]
 
 
+def popup():
+    """第一次開網頁才出現的操作說明。"""
+    with opened(EX / "calc.py", 8099, "calc", "滑塊位置", fresh=True) as p:
+        box = p.p.get_by_role("dialog", name="操作說明")
+        first, t = box.is_visible(), box.inner_text()
+        p.shot(OUT / "calc_操作說明.png")
+        p.click("開始使用")
+        shut = not box.count()
+        p.p.reload()
+        p.p.get_by_text("滑塊位置").first.wait_for()
+        p.p.wait_for_timeout(1000)
+        again = box.count()
+        p.click("外觀")
+        p.click("操作說明")
+        back = box.is_visible()
+        p.p.keyboard.press("Escape")
+        side = p.text()
+        return [("操作說明", first and "Space" in t and "物理模式" not in t and shut and not again and back and not box.count() and "WASD" not in side, "第一次開網頁時彈出；關掉後重新整理不再出現；從「外觀」可以再打開；右側面板沒有操作提示")]
+
+
 def calc():
     with opened(EX / "calc.py", 8098, "calc", "滑塊位置") as p:
         p.drive("曲柄角度（°）", 120)
@@ -152,7 +172,7 @@ if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(3) as ex:                    # 先跑計算，再開瀏覽器，各自不搶顯示晶片
         rows = [r for f in [ex.submit(g) for g in (clearance, limits, animate, positions)] for r in f.result()] + physics()
-        rows += [r for f in [ex.submit(g) for g in (view, calc)] for r in f.result()]
+        rows += [r for f in [ex.submit(g) for g in (view, calc, popup)] for r in f.result()]
     for n, good, d in rows:
         print(f"[{'通過' if good else '不通過'}] {n}：{d}")
     ok = all(r[1] for r in rows)

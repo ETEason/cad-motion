@@ -42,6 +42,6 @@ SCENARIOS = {"最重": Scenario({"load": 40}, light="off", eye="坐姿")}    # �
 - 圖表預設收起來。它回答「拉這支滑桿，某個數值變多快、離界線多遠」，挑尺寸時才需要；一次一張，數值和滑桿都可以換。
 - `why` 有字：這個零件改畫 `instead`，並在畫面上說明。STEP 檔不存在時，也會自動改畫 `instead`。
 - 同一個 `Part` 名稱在一次 `scene` 裡只能出現一次；沒出現的不顯示。
-- 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width, guide=False)`（`guide=True`＝光路、視線這種輔助線，第一人稱時不畫）、`Sheet(corners, color)`、`Sheet(四個角, image="sample")`（螢幕或投影畫面；也可給圖檔路徑。上下寬不同時照投影的梯形畫；關燈時由它照亮房間）、`Ball(at, r, color)`、`Label(text, at)`。
+- 3D 外形：`Box(size, at, color, axis, deg)`、`Rod(a, b, width, color)`、`Line(points, color, width, guide=False)`（`guide=True`＝光路、視線這種輔助線，第一人稱時不畫）、`Sheet(corners, color)`、`Sheet(四個角, image="sample")`（螢幕或投影畫面；也可給圖檔路徑。四邊不平行時照投影變形；關燈時由它照亮房間）、`Ball(at, r, color)`、`Label(text, at)`。
 - 命令列：`--print` 只印數值、`--set 名稱=數字 …`、`--export a.json`、`--params a.json`。
 - 畫面匯出的 JSON 存在計算檔旁的 `out/`，不會覆蓋舊檔。

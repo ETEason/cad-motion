@@ -153,7 +153,7 @@ def bound(port):
 
 
 @contextmanager
-def opened(config, port, cmd="view", ready="數值"):
+def opened(config, port, cmd="view", ready="數值", fresh=False):
     srv = subprocess.Popen([sys.executable, "-m", "cad_motion.cli", cmd, str(config), "--port", str(port)], stdout=subprocess.DEVNULL)
     try:
         for _ in range(120):
@@ -165,6 +165,8 @@ def opened(config, port, cmd="view", ready="數值"):
         with sync_playwright() as pw:
             b = pw.chromium.launch(args=GL)
             p = b.new_page(viewport=SIZE)
+            if not fresh:                                      # 第一次開網頁的說明視窗會擋住畫面
+                p.add_init_script("localStorage.setItem('cad-motion-help', '1')")
             p.set_default_timeout(8000)
             p.goto(f"http://127.0.0.1:{port}/")
             p.get_by_text(ready).first.wait_for(timeout=20000)

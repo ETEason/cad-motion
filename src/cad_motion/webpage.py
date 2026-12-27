@@ -12,6 +12,14 @@ from pathlib import Path
 
 from viser import infra
 
+HELP = "操作說明"                         # 這個名稱的按鈕會打開說明視窗；第一次開網頁時自動出現一次
+KEYS = [
+    ("滑桿", [("滾輪", "調整"), ("Shift＋滾輪", "微調")]),
+    ("視角", [("拖曳", "旋轉"), ("右鍵拖曳", "平移"), ("滾輪", "縮放")]),
+    ("第一人稱", [("拖曳", "轉頭"), ("W A S D", "走動"), ("Space", "升高"), ("Shift", "降低"), ("滾輪", "縮放")]),
+]
+PHYSICS_KEYS = ("物理模式", [("Ctrl＋右鍵", "拖零件")])
+
 SCRIPT = r"""
 (() => {
   const slider = (row) => row && row.querySelector(':scope > .mantine-Slider-root [role="slider"]');
@@ -85,6 +93,44 @@ SCRIPT = r"""
     c.elevate = (d, t) => (inside() ? Promise.resolve() : elevate.call(c, d, t));      // Q、E：第一人稱改用空白鍵、Shift
     return c;
   };
+  // 操作說明：第一次開網頁時出現，之後從按鈕打開
+  const seen = 'cad-motion-help';
+  const make = (tag, css, text) => { const e = document.createElement(tag); e.style.cssText = css; if (text) e.textContent = text; return e; };
+  const help = () => {
+    if (document.getElementById(seen)) return;
+    const back = make('div', 'position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif');
+    const box = make('div', 'min-width:260px;max-width:90vw;max-height:90vh;overflow:auto;padding:20px 24px;border-radius:12px;background:#25262b;color:#dfe2e6;box-shadow:0 12px 40px rgba(0,0,0,.5)');
+    back.id = seen;
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', __HELP__);
+    for (const [name, rows] of __KEYS__) {
+      box.append(make('div', 'margin:0 0 6px;font-weight:600;color:#74b0f4', name));
+      const grid = make('div', 'display:grid;grid-template-columns:120px 1fr;gap:4px 12px;margin:0 0 14px');
+      for (const [key, what] of rows) grid.append(make('div', 'color:#fff', key), make('div', 'color:#adb3bb', what));
+      box.append(grid);
+    }
+    const ok = make('button', 'width:100%;padding:8px;border:0;border-radius:6px;background:#1c71c8;color:#fff;font:inherit;cursor:pointer', '開始使用');
+    const close = () => { back.remove(); removeEventListener('keydown', keys, true); try { localStorage.setItem(seen, '1'); } catch {} };
+    const keys = (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); else if (e.key === 'Tab') e.preventDefault(); };      // 視窗開著時，按鍵不要動到後面的畫面
+    ok.onclick = close;
+    back.onclick = (e) => { if (e.target === back) close(); };
+    addEventListener('keydown', keys, true);
+    box.append(ok);
+    back.append(box);
+    document.body.append(back);
+    ok.focus();
+  };
+  addEventListener('DOMContentLoaded', () => {
+    let first = true;
+    try { first = !localStorage.getItem(seen); } catch {}
+    if (first) help();
+  });
+  addEventListener('click', (e) => {
+    const b = e.target instanceof Element && e.target.closest('button');
+    if (b && b.textContent.trim() === __HELP__) help();
+  }, true);
+
   // 第一人稱：空白鍵升高、Shift 降低，每秒 1.2 m
   const LIFT = { Space: 1, ShiftLeft: -1, ShiftRight: -1 }, held = new Set();
   let over = null, last = 0;
@@ -147,8 +193,19 @@ UNPACK = b"const code=td.decode(heap.subarray(up+ss,up+sz));"
 KEEP = UNPACK[:-1] + "".join(f".replace(/{a}/g,{json.dumps(b)})" for a, b in PATCHES).encode() + b";"
 
 
+def script(keys) -> str:
+    return SCRIPT.replace("__HELP__", json.dumps(HELP)).replace("__KEYS__", json.dumps(keys))
+
+
 class _Page(type(Path())):
     """viser 的網頁資料夾；讀 index.html 時插入 SCRIPT。"""
+
+    keys = KEYS
+
+    def with_segments(self, *a):                              # root / "index.html" 也要帶著 keys
+        p = type(self)(*a)
+        p.keys = self.keys
+        return p
 
     def read_bytes(self):
         data = super().read_bytes()
@@ -156,17 +213,18 @@ class _Page(type(Path())):
             return data
         data = data.replace(UNPACK, KEEP)                     # viser 改版後找不到就維持原樣
         i = data.rindex(b"</head>")
-        return data[:i] + b"<script>" + SCRIPT.encode() + b"</script>" + data[i:]
+        return data[:i] + b"<script>" + script(self.keys).encode() + b"</script>" + data[i:]
 
 
 @contextmanager
-def added():
-    """在裡面建立的 ViserServer，網頁會帶 SCRIPT。"""
+def added(keys=KEYS):
+    """在裡面建立的 ViserServer，網頁會帶 SCRIPT。keys＝說明視窗的內容。"""
     make = infra.WebsockServer
 
     def patched(*a, **k):
         if k.get("http_server_root"):
-            k["http_server_root"] = _Page(k["http_server_root"])
+            k["http_server_root"] = page = _Page(k["http_server_root"])
+            page.keys = keys
         return make(*a, **k)
     infra.WebsockServer = patched
     try:

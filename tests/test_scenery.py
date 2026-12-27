@@ -92,27 +92,26 @@ def test_light_names():
     assert room().lit() == "day" and room(window=False).lit() == "on" and room(window=False, light="off").lit() == "off"
 
 
-@pytest.mark.parametrize("top", [800, 1000, 1040])
-def test_projected_image_follows_the_trapezoid(top):
-    """和直接用投影（相似三角形）算的比：圖片上每一列打在哪個高度、多寬。"""
-    from cad_motion.calc_page import strips
+@pytest.mark.parametrize("pitch, yaw", [(0, 0), (6, 0), (0, 6), (5, -4)])
+def test_projected_image_follows_the_shape(pitch, yaw):
+    """和針孔投影比：從光源射出的每條線打在斜的平面上，那裡就要是圖片上同一點。"""
+    from scipy.spatial.transform import Rotation
 
-    low, high = 900.0, 500.0
-    corners = [(-low / 2, 0, 0), (low / 2, 0, 0), (top / 2, 0, high), (-top / 2, 0, high)]
-    e = np.linspace(0, 1, 33)
-    S = strips(corners, list(zip(e, e[1:])))
-    assert sum(h for *_, h in S) == pytest.approx(high)
-    near, far = 1000.0, 1000.0 * top / low                                          # 寬度和距離成正比
-    for (at, w, h), a, b in zip(S, e, e[1:]):
-        edge = []
-        for row in (b, a):
-            # 從光源看，圖片上等距的方向和斜面相交
-            down, up = np.array([near, 0.0]), np.array([far, high])                 # (離光源, 斜面上的高度)
-            k = 1 - row
-            s = k * near / (far - k * (far - near))
-            q = down + s * (up - down)
-            edge.append((q[1], low * q[0] / near))
-        assert at[2] == pytest.approx(np.mean([z for z, _ in edge])) and h == pytest.approx(edge[1][0] - edge[0][0]) and w == pytest.approx(np.mean([x for _, x in edge]))
+    from cad_motion.calc_page import GRID, tiles
+
+    R = Rotation.from_euler("xz", (pitch, yaw), degrees=True).as_matrix()
+    n = np.array([0, -1.0, 0])                                                      # 平面 y＝1000，朝光源
+
+    def hit(u, v):
+        d = R @ [(u - 0.5) * 0.84, 1, (v - 0.5) * 0.47]
+        return d * 1000 / d[1]
+    corners = [hit(0, 0), hit(1, 0), hit(1, 1), hit(0, 1)]
+    cells = [(a / GRID[1], (a + 1) / GRID[1], b / GRID[0], (b + 1) / GRID[0]) for b in range(GRID[0]) for a in range(GRID[1])]
+    for (l, r, t, b), (at, q, w, h) in zip(cells, tiles(corners, cells)):
+        M = Rotation.from_quat([*q[1:], q[0]]).as_matrix()
+        assert M[:, 2] == pytest.approx(-n)                                         # viser 的圖片正面朝 −z
+        for u, v, x, y in ((l, 1 - b, -w / 2, h / 2), (r, 1 - b, w / 2, h / 2), (r, 1 - t, w / 2, -h / 2), (l, 1 - t, -w / 2, -h / 2)):
+            assert np.linalg.norm(at + M @ [x, y, 0] - hit(u, v)) < 1.0             # 840 mm 寬的畫面，每格的角落差不到 1 mm
 
 
 @pytest.mark.parametrize("change, message", [

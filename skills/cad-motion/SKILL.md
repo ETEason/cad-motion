@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.0.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.1.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -84,7 +84,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    - 看螢幕、投影用 `light = "off"`：房間只有畫面照出來的光。
    - 情境不影響求解、極限和干涉。道具只有 `view` 的物理模式能拖；計算頁的道具只是擺設。沒寫 `collision` 的零件用凸包碰道具，凹處會被填滿。
    - 畫面由看網頁那台電腦的 GPU 即時畫，不用事先算圖；物理用執行工具那台的 CPU。
-   - 告訴使用者：按「使用情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，空白鍵＝升高，Shift＝降低，滾輪＝放大，按「離開」回來。
+   - 操作方式會在第一次開網頁時彈出，之後在「外觀 → 操作說明」。按「情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，空白鍵＝升高，Shift＝降低，滾輪＝放大，按「離開」回來。
 
 **畫面上的名稱要短**，像一般 App：按鈕、情境、眼睛、滑桿 2～5 個字（「觀影」「開燈」「重設」），不寫句子、不寫操作說明；分組已經說過的不重複；單位寫 `°`、`mm`；細節放 `note`、`about`，游標停在名稱上才看得到。
 

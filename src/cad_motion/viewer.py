@@ -112,7 +112,7 @@ def _ray(T, o, d) -> float:
     return float(t[ok].min()) if ok.any() else np.inf
 
 
-def start_server(port: int, label: str) -> viser.ViserServer:
+def start_server(port: int, label: str, keys=webpage.KEYS) -> viser.ViserServer:
     """只綁 127.0.0.1。viser 遇到埠被占用會自動換號，所以先檢查，不讓它換。"""
     if port in RESERVED:
         raise SystemExit(f"port {port} 保留給其他服務，請換一個")
@@ -123,7 +123,7 @@ def start_server(port: int, label: str) -> viser.ViserServer:
             s.bind((HOST, port))
         except OSError:
             raise SystemExit(f"port {port} 已被占用，用 --port 換一個") from None
-    with webpage.added():
+    with webpage.added(keys):
         server = viser.ViserServer(host=HOST, port=port, label=label, verbose=False)
     if server.get_port() != port or server.get_host() != HOST:
         server.stop()
@@ -139,7 +139,6 @@ class Eyes:
         self.server, self.was = server, {}                # 進去之前的視角
         self.group = g.add_button_group("第一人稱", [*names, "離開"])
         self.group.on_click(lambda e: events.put(("eye", (e.client, e.target.value))) if e.client else None)
-        self.help = g.add_markdown("**拖曳** 轉頭　**WASD** 走動　**滾輪** 縮放\n\n**Space** 升高　**Shift** 降低", visible=False)
 
     def go(self, client, eye, M):
         """eye＝(眼睛, 看哪裡, 視角)；None＝離開。"""
@@ -152,7 +151,6 @@ class Eyes:
             if k not in self.was:
                 self.was[k] = scenery.save(client)
             scenery.enter(client, eye[0], eye[1], M, eye[2])
-        self.help.visible = bool(self.was)
 
 
 def place_gui(server, events, place):
@@ -232,8 +230,7 @@ class App:
             self.show_cad.on_update(lambda _: self.events.put(("shapes", None)))
             self.show_col = g.add_checkbox("碰撞形狀", False)
             self.show_col.on_update(lambda _: self.events.put(("shapes", None)))
-        with g.add_folder("操作說明", expand_by_default=False):
-            g.add_markdown("- 滑桿：滾輪調整，Shift 微調；兩端是目前的極限\n- 視角：拖曳旋轉，右鍵平移；點一下畫面後可用方向鍵\n- 物理模式：Ctrl＋右鍵拖零件和道具，加 Shift 改成水平移動\n- 🔒：目前被擋住、不能動的部分")
+            g.add_button(webpage.HELP)
         with g.add_folder("假設值", expand_by_default=False):
             g.add_markdown("\n".join(f"- {a}" for a in self.cfg.assumptions()) or "沒有")
         with g.add_folder("極限", expand_by_default=False):
@@ -698,7 +695,7 @@ class App:
 
 
 def view(cfg: Config, port: int, setup: str | None = None):
-    server = start_server(port, cfg.name)
+    server = start_server(port, cfg.name, [*webpage.KEYS, webpage.PHYSICS_KEYS])
     try:
         app = App(cfg, server, setup)
         print(f"http://{HOST}:{port}  （Ctrl+C 結束）", flush=True)

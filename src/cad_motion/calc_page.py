@@ -11,14 +11,14 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 from viser import uplot
 
-from . import look, scenery
+from . import look, scenery, webpage
 from .calc import Ball, Box, Calc, CalcError, Eye, Label, Line, Part, Plot, Rod, Sheet, simple
 from .config import ConfigError
 from .viewer import BACKGROUNDS, HOST, TYPING, Eyes, _rgb, place_gui, start_server
 
 SWEEP_BUDGET = 0.012                      # 每輪最多花幾秒算圖表，滑桿才不會卡
 SAME = "自動"
-BANDS = 32                                 # 貼圖切成幾條（梯形的邊每階不到 0.5 mm）
+GRID = 24, 3                               # 貼圖切成幾列、幾欄
 INK = ("#2F6FDE", "#E07A2F", "#2FA36B", "#9B59B6")
 LIMIT = "#D64550"
 
@@ -71,32 +71,32 @@ def extent(shapes):
     return p.min(0), p.max(0)
 
 
-def pose_of(corners):
-    """Sheet 的 4 個角（左下、右下、右上、左上）→ (中心, 四元數, 寬, 高)；上下寬不同時取平均。viser 的圖片：x 往右、y 往下。"""
-    a, b, c, d = np.array(corners, float)
-    r, u = (b - a + c - d) / 2, (d - a + c - b) / 2
-    w, h = np.linalg.norm(r), np.linalg.norm(u)
-    x = r / w
-    y = -(u - (u @ x) * x)
-    y /= np.linalg.norm(y)
-    q = Rotation.from_matrix(np.stack([x, y, np.cross(x, y)], 1)).as_quat()
-    return (a + b + c + d) / 4, (q[3], *q[:3]), w, h
+def tiles(corners, cells):
+    """光源沒有正對平面時，畫面是歪的四邊形，圖片也要跟著變形：切成小格，每格照投影的位置、方向和大小畫，拼起來就是那個形狀。
 
-
-def strips(corners, edges):
-    """光源斜著投影時畫面是梯形，圖片也要跟著變形：切成橫條，每條照自己的寬度畫，疊起來就是梯形。
-
-    edges＝每條在圖片裡的 (上緣, 下緣)，0 是圖片頂、1 是圖片底。回傳每條的 (中心, 寬, 高)。離得越遠畫面越寬，
-    所以寬的那頭每一列也比較高（透視）。
+    corners：左下、右下、右上、左上。cells＝每格在圖片裡的 (左, 右, 上, 下)，0～1，上緣是 0。
+    回傳每格的 (中心, 四元數, 寬, 高)。viser 的圖片：x 往右、y 往下。
     """
-    a, b, c, d = np.array(corners, float)
-    lo, up, w0, w1 = (a + b) / 2, (c + d) / 2 - (a + b) / 2, np.linalg.norm(b - a), np.linalg.norm(c - d)
-    t = lambda e: (1 - e) * w0 / (w1 * e + w0 * (1 - e))              # 圖片高度的比例 → 平面高度的比例
-    out = []
-    for top, bottom in edges:
-        p, q = t(bottom), t(top)
-        out.append((lo + up * (p + q) / 2, w0 + (w1 - w0) * (p + q) / 2, np.linalg.norm(up) * (q - p)))
-    return out
+    P = np.array(corners, float)
+    # 直線投影後還是直線：4 個角的權重（離光源的遠近）要讓 w0·P0 − w1·P1 + w2·P2 − w3·P3 = 0
+    k = np.linalg.svd((np.hstack([P - P.mean(0), np.full((4, 1), np.abs(P - P.mean(0)).max())]) * [[1], [-1], [1], [-1]]).T)[2][-1]
+    k = k / k.sum()
+    u0, u1, top, low = np.array(cells, float).T
+
+    def at(u, v):
+        """圖片上的位置（v 由下往上）→ 平面上的點。"""
+        b = np.stack([(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v], 1) * k
+        return b @ P / b.sum(1, keepdims=True)
+    a, b, c, d = at(u0, 1 - low), at(u1, 1 - low), at(u1, 1 - top), at(u0, 1 - top)
+    n = np.cross(P[1] - P[0], P[3] - P[0])
+    n /= np.linalg.norm(n)
+    x = (b + c - a - d) / 2
+    w = np.linalg.norm(x, axis=1)
+    x /= w[:, None]
+    y = -np.cross(n, x)
+    h = np.maximum(-((d - a) * y).sum(1), -((c - b) * y).sum(1))       # 兩側高度不同時取高的，格子之間才不會有縫
+    q = Rotation.from_matrix(np.stack([x, y, np.cross(x, y)], 2)).as_quat()
+    return list(zip((a + b + c + d) / 4, q[:, [3, 0, 1, 2]], w, h))
 
 
 class Chart:
@@ -283,6 +283,7 @@ class Page:
             place_gui(self.server, self.events, self.c.place)
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", _rgb(BACKGROUNDS[e.target.value]))))
+            g.add_button(webpage.HELP)
         self.use_chart = g.add_checkbox("圖表", False, hint="數值隨滑桿的變化")
         self.panel = g.add_panel(visible=False)
         with self.panel.add_tab("圖表"):
@@ -412,7 +413,6 @@ class Page:
         for s in shapes:
             if not (isinstance(s, Sheet) and s.image):
                 continue
-            at, q, w, h = pose_of(s.corners)
             old = self.images.get(k)
             if old is None or old[0] != s.image:
                 if s.image == "sample":
@@ -425,17 +425,17 @@ class Page:
                     im.thumbnail((1600, 1600))
                     a = np.asarray(im)
                 self._drop(k)
-                n = len(a)
-                rows = [(int(u), min(int(v) + 1, n)) for u, v in zip(*(lambda e: (e[:-1], e[1:]))(np.linspace(0, n, min(BANDS, n) + 1).round()))]      # 每條多一列，中間不會有縫
-                self.images[k] = old = s.image, a, [(u / n, v / n) for u, v in rows], [
-                    self.server.scene.add_image(f"/calc_image/{k}/{j}", a[u:v], 1.0, 1.0, format="jpeg", jpeg_quality=92, cast_shadow=False, receive_shadow=False) for j, (u, v) in enumerate(rows)]
-            for f, (p, wide, tall) in zip(old[3], strips(s.corners, old[2])):
+                (H, W), split = a.shape[:2], lambda n, m: [(int(u), min(int(v) + 1, n)) for e in [np.linspace(0, n, min(m, n) + 1).round()] for u, v in zip(e, e[1:])]
+                cells = [(*x, *y) for y in split(H, GRID[0]) for x in split(W, GRID[1])]            # 每格多一個像素，中間不會有縫
+                self.images[k] = old = s.image, a, np.array(cells) / (W, W, H, H), [
+                    self.server.scene.add_image(f"/calc_image/{k}/{j}", a[t:b, l:r], 1.0, 1.0, format="jpeg", jpeg_quality=92, cast_shadow=False, receive_shadow=False) for j, (l, r, t, b) in enumerate(cells)]
+            for f, (p, q, wide, tall) in zip(old[3], tiles(s.corners, old[2])):
                 size = float(wide * self.unit), float(tall * self.unit)
                 f.position, f.wxyz = p * self.unit, q
                 if (f.render_width, f.render_height) != size:
                     f.render_width, f.render_height = size
             dark = self.sun == "off" and self.stage is not None
-            state = (s.image, *np.round([*at, *q, w, h], 3)) if dark else None
+            state = (s.image, *np.round(s.corners, 3).ravel()) if dark else None
             if state != self.glows.get(k, (None,))[0]:
                 self._shine(k)
                 if dark:
@@ -695,7 +695,7 @@ class Page:
 
 
 def open_page(c: Calc, port: int, values=None):
-    server = start_server(port, c.title)
+    server = start_server(port, c.title, webpage.KEYS)
     try:
         page = Page(c, server, values)
         page.tick()

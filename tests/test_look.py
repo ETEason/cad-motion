@@ -60,5 +60,5 @@ def test_page_script_is_inserted():
 
     f = webpage._Page(Path(viser.__file__).parent / "client/build/index.html")
     old, new = Path(f).read_bytes() if type(f) is Path else open(f, "rb").read(), f.read_bytes()
-    assert webpage.SCRIPT.encode() in new and new.count(b"</head>") == old.count(b"</head>")
+    assert webpage.script(webpage.KEYS).encode() in new and new.count(b"</head>") == old.count(b"</head>")
     assert old.count(webpage.UNPACK) == 1 and new.count(webpage.KEEP) == 1       # viser 改版後找不到，圓面會有條紋
