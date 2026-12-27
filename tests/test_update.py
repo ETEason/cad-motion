@@ -61,7 +61,7 @@ def test_unchanged_model_is_not_redone(job, tmp_path):
     code, text = job()
     assert code == 0 and "第一次執行" in text and "轉軸：3 個" in text and "干涉：沒有" in text
     made = {f: f.stat().st_mtime_ns for f in (tmp_path / "out").glob("*.*")}
-    assert {f.name for f in made} >= {"clearance_turn.md", "turn.step", "update.json"}
+    assert {f.name for f in made} >= {"clearance_turn.md", "turn.glb", "update.json"}
     code, text = job("same")
     assert code == 0 and "不用重做" in text
     assert all(f.stat().st_mtime_ns == t for f, t in made.items())
@@ -69,15 +69,15 @@ def test_unchanged_model_is_not_redone(job, tmp_path):
 
 def test_moved_pivot_stops_and_tells_the_new_place(job, tmp_path):
     job()
-    made = (tmp_path / "out/turn.step").stat().st_mtime_ns
+    made = (tmp_path / "out/turn.glb").stat().st_mtime_ns
     code, text = job("longer")
     assert code == 3 and "rod：移了 2.000 mm，at 要改成 [27, 0, 0]" in text and "loops「wrist」：移了 2.000 mm，at 要改成 [117, 0, 0]" in text
-    assert "crank：" not in text and (tmp_path / "out/turn.step").stat().st_mtime_ns == made
+    assert "crank：" not in text and (tmp_path / "out/turn.glb").stat().st_mtime_ns == made
     assert job()[0] == 3                                               # 沒改設定檔就不會放行
     t = job.cfg.read_text(encoding="utf-8").replace("at = [25, 0, 0]", "at = [27, 0, 0]").replace("at = [115, 0, 0]", "at = [117, 0, 0]").replace("range = [-50, 0]", "range = [-54, 0]")
     job.cfg.write_text(t, encoding="utf-8")
     code, text = job()
-    assert code == 0 and "改形" in text and "轉軸：3 個" in text and (tmp_path / "out/turn.step").stat().st_mtime_ns != made
+    assert code == 0 and "改形" in text and "轉軸：3 個" in text and (tmp_path / "out/turn.glb").stat().st_mtime_ns != made
 
 
 def test_resized_hole_is_not_a_moved_pivot_and_collision_is_found(job):

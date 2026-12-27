@@ -1,6 +1,6 @@
 ---
 name: cad-motion
-description: 機構模擬與計算（mechanism simulation）。CAD 專案裡有會動的零件，要算封閉連桿（四連桿、曲柄滑塊、X 連桿、支撐桿）的位置，檢查整段動作有沒有干涉和最小間隙，看重力、摩擦、止擋下會怎麼動，把封閉機構做成 CAD Viewer 動畫，或做一頁滑桿調尺寸看數值、圖表和 3D 時使用；模型改過、要更新這些結果時也用。輸入是 STEP／STL 加一份 mechanism.toml 或 calc.py。單純的門、抽屜、齒輪轉動用 cadgen 內建關節即可，不需要這個。
+description: 機構模擬與計算（mechanism simulation）。CAD 專案裡有會動的零件，要算封閉連桿（四連桿、曲柄滑塊、X 連桿、支撐桿）的位置，檢查整段動作有沒有干涉和最小間隙，看重力、摩擦、止擋下會怎麼動，把封閉機構做成 CAD Viewer 能播的動畫，或做一頁滑桿調尺寸看數值、圖表和 3D 時使用；模型改過、要更新這些結果時也用。輸入是 STEP／STL 加一份 mechanism.toml 或 calc.py。單純的門、抽屜、齒輪轉動用 cad skill 內建的關節即可，不需要這個。
 license: MIT
 ---
 
@@ -9,18 +9,21 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.5.0.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.6.0.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
 有 NVIDIA GPU 會自動用來掃描干涉，沒有就用 CPU，結論相同。
 
+和 text-to-cad 的 cad skill 一起用：那邊建模、開 Viewer，這邊讀它匯出的 STEP。兩邊只用檔案交接；這個工具自己帶一份 cadgen 0.7.26 來讀 STEP，
+和 text-to-cad 裝哪一版無關，不用跟著升級，也不要拿它的版本去改專案。專案的文件有指定 cadgen 版本時，照專案的。
+
 ## 先選工具
 
 | 需求 | 用什麼 |
 |---|---|
-| 樹狀關節（門、抽屜、機械手臂、齒比），只要在 CAD Viewer 拉滑桿看姿勢 | cadgen 內建 `kinematics=`（cad skill 的 kinematics.md） |
-| 只檢查一個固定姿勢的干涉或尺寸 | cad skill 的檢查程式（`cadgen.geometry`） |
+| 樹狀關節（門、抽屜、機械手臂、齒比），只要在 Viewer 拉滑桿看姿勢 | cad skill 內建的關節（它的 kinematics.md） |
+| 只檢查一個固定姿勢的干涉或尺寸 | cad skill 的檢查（它的 inspection-and-validation.md） |
 | 從一句話快速做出能玩的 3D 物件、粗略看會不會動或彎 | [Claude 3D Builds](https://claude.com/blog/claude-3d-builds)（在 Claude App 裡，由使用者開） |
 | **封閉迴路**：動一個零件，其他零件的位置要解方程式 | `mechanism.toml` |
 | **整段動作**的干涉、最小間隙、從幾度開始撞 | `mechanism.toml`＋`clearance` |
@@ -35,20 +38,21 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 
 | 步驟 | 用什麼 | 過了才往下 |
 |---|---|---|
-| 1. 建模 | cad skill；每個實體要有名稱 | 尺寸核對過 |
+| 1. 建模 | cad skill；每個實體要有名稱，匯出成 STEP | 尺寸核對過 |
 | 2. 寫機構設定 | `mechanism.toml`＋`check`、`solve` | 能求解，至少一項和手算或原始碼相同 |
 | 3. 定物理極限 | `limits` | 結束碼 0：允許的範圍裡沒有零件相碰 |
 | 4. 查整段動作 | `clearance`、`animate` | 沒有干涉，間隙夠 |
 | 5. 給使用者操作 | `view` | 滑桿兩端和原因看過一遍 |
 | 6. 調尺寸 | `calc` | 使用者決定數字 |
-| 7. 改回模型 | cad skill 改原始碼重建，再跑 `update` | 結束碼 0：轉軸沒變，極限、干涉、動畫都重做過 |
-| 8. 出圖或列印 | 有裝的話用 engineering-drawing、dfam-check、gcode 等 skill | — |
+| 7. 改回模型 | cad skill 改原始碼、重新匯出 STEP，再跑 `update` | 結束碼 0：轉軸沒變，極限、干涉、動畫都重做過 |
+| 8. 出圖或列印 | 有裝的話用 text-to-cad 的工程圖、列印檢查、切片等 skill | — |
 
 只需要其中幾步就只做那幾步。沒有封閉迴路或會動的零件時，跳過 2～5。
 
 ## 做一份機構設定
 
 1. **準備 STEP。** 每個實體要有名稱（build123d 的 `.label`），而且擺在同一個姿勢；這就是「參考姿勢」，所有關節值都是 0。
+   text-to-cad 0.8 以後，建模不會自動寫檔，要自己匯出：`cad model export <id> 檔名.step`。
    選一個不在極限、迴路沒有拉成一直線的姿勢比較穩。
 2. **抄範例。** 把 [examples/crank_press/mechanism.toml](examples/crank_press/mechanism.toml) 複製到專案再改。全部欄位見 [references/config.md](references/config.md)。
    - `parts`：一起移動的實體算一個零件，用 `labels` 挑（可用 `*`、`?`）。至少一個 `fixed = true`。
@@ -67,8 +71,10 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 4. **干涉和動畫**（要寫 `[motions]`）：
    ```bash
    cad-motion clearance mechanism.toml   # 報告在設定檔旁的 out/；結束碼 2＝有干涉
-   cad-motion animate mechanism.toml     # 輸出 STEP＋動畫，再用 CAD Viewer 開
+   cad-motion animate mechanism.toml     # 輸出 GLB 動畫：out/<動作>.glb
    ```
+   GLB 照 cad skill「Show the model」的方法開給使用者看，在「動畫」選組態、按播放。每個組態一段，走到底會倒著播回來；STL 零件也可以。
+   Viewer 開的 GLB 是網格，量尺寸要開原本的 STEP。用 0.7 版輸出的「STEP＋.animation.js」舊動畫，新版 Viewer 打得開但不會動，重跑一次 `animate` 即可。
 5. **給使用者操作**：在背景執行，然後給網址。
    ```bash
    cad-motion view mechanism.toml --port 8090      # http://127.0.0.1:8090
@@ -92,7 +98,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 
 ## 模型改過之後
 
-先重建 STEP（檔名和零件名稱不變），再跑一次：
+先重建並重新匯出 STEP（檔名和零件名稱不變），再跑一次：
 
 ```bash
 cad-motion update mechanism.toml              # 比對零件和轉軸，再重做極限、干涉、動畫

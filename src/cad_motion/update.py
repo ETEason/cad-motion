@@ -219,8 +219,7 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
     say = lambda s: (L.append(s), log(s))
 
     diff = compare_shapes(now, old["shapes"]) if old else {}
-    stl = any(s.stl for p in cfg.parts.values() for s in p.source)
-    files = [out / f"clearance_{m}.md" for m in motions] + ([] if stl else [out / f"{m}.step" for m in motions])
+    files = [out / f"{a}{m}{b}" for m in motions for a, b in (("clearance_", ".md"), ("", ".glb"))]
     key = {"config": hashlib.sha256(path.read_bytes()).hexdigest(), "motions": motions, "setup": setup}
     if not force and old.get("key") == key and not any(diff.values()) and old["left"] == left and all(f.exists() for f in files):
         log("模型和設定都沒變，不用重做。上次的結果：\n" + old["text"])
@@ -250,11 +249,11 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
     before = {k: v for m in motions for k, v in gaps(out / f"clearance_{m}.json").items()}
     one = ["--setup", setup] if setup else []
     used = [setup] if setup else list(dict.fromkeys(s for m in motions for s in cfg.motions[m].setups or list(cfg.setups) or [None]))
-    log("重做中：極限、干涉" + ("" if stl else "、動畫") + "…")
+    log("重做中：極限、干涉、動畫…")
     mb = free_mb()                                         # 記憶體少就一件一件來
     with ThreadPoolExecutor(1) as heavy, ThreadPoolExecutor(1) as other:
         light = other if mb and mb > ROOM_MB else heavy
-        anim = {} if stl else {m: light.submit(_run, "animate", path, "--motion", m, *one) for m in motions}
+        anim = {m: light.submit(_run, "animate", path, "--motion", m, *one) for m in motions}
         lim = {s: light.submit(_run, "limits", path, *(["--setup", s] if s else [])) for s in used}
         clr = {m: heavy.submit(_run, "clearance", path, "--motion", m, "--device", device, *one) for m in motions}
     failed = [f"{what}：{f.result()[2].strip()[-400:]}" for what, d in (("動畫", anim), ("極限", lim), ("干涉", clr)) for f in d.values() if f.result()[0] not in (0, 2)]
@@ -276,7 +275,7 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
     if len(rows) > 12:
         say(f"  …還有 {len(rows) - 12} 項，見報告")
     say("報告：" + "、".join(str(out / f"clearance_{m}.md") for m in motions))
-    say("動畫：" + ("有 STL 零件，不能輸出成 STEP" if stl else "、".join(str(out / f"{m}.step") for m in motions)))
+    say("動畫：" + "、".join(str(out / f"{m}.glb") for m in motions))
     if issues:
         say("要處理：\n  " + "\n  ".join(issues))
     code = 2 if hits or issues else 0

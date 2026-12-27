@@ -1,6 +1,7 @@
-"""把動作輸出成 cadgen 動畫：精確求解器算好每一格的位置，CAD Viewer 只負責播放。
+"""把動作輸出成動畫：精確求解器算好每一格的位置，Viewer 只負責播放。
 
-cadgen 的關節只能是樹狀，封閉迴路要自己解；它的動畫則可以直接給每個零件的位置，所以用動畫。
+預設寫成 GLB（glb.py），text-to-cad 新舊版的 Viewer 都能播。檔名寫 .step 時輸出 STEP＋JavaScript 動畫，
+只有 text-to-cad 0.7 的 CAD Viewer 能播。
 """
 
 from __future__ import annotations
@@ -17,12 +18,11 @@ from scipy.spatial.transform import Rotation
 
 from .config import Config, ConfigError
 from .geometry import color
+from .glb import HOLD, SECONDS
 from .interference import Route
 from .solids import leaves, load_bodies, where
 
 KEY = 2.0            # 關鍵格間隔：起始取樣（1°、2 mm）的幾倍；中間用內插
-SECONDS = 3.0        # 每個步驟播幾秒
-HOLD = 1.0           # 走到底停多久，再倒著播回來
 
 JS = """// 由 cad-motion 產生。每格：四元數 x y z w ＋ 零件中心位置（mm）。中間用內插。
 const DATA = %s;
@@ -86,14 +86,19 @@ def module(cfg: Config, motion: str, setups=None, bodies=None) -> str:
 
 
 def export(cfg: Config, motion: str, setup: str | None, out: Path) -> Path:
-    """寫出 STEP＋動畫。用 cad_show 或 cadgen viewer 開啟後，在 Animation 區播放。"""
+    """out 的副檔名決定格式：.glb，或舊版 CAD Viewer 用的 .step。"""
+    if out.suffix.lower() == ".glb":
+        from .glb import write
+        return write(cfg, motion, [setup] if setup else None, out)
+    if out.suffix.lower() != ".step":
+        raise ConfigError(f"動畫只能輸出成 .glb 或 .step，不能是「{out.name}」")
     from cadgen import step
 
     srcs = [(n, s) for n, p in cfg.parts.items() for s in p.source]
     if not srcs:
         raise ConfigError("沒有任何零件寫 source，無法輸出動畫")
     if stl := [f"parts.{n}（{s.stl}）" for n, s in srcs if s.stl]:
-        raise ConfigError("動畫輸出成 STEP，不能含 STL 零件：" + "、".join(stl) + "。操作介面（view）可以播放同樣的動作")
+        raise ConfigError("動畫輸出成 STEP，不能含 STL 零件：" + "、".join(stl) + "。請改用 .glb")
     bodies = load_bodies(cfg)
     with tempfile.TemporaryDirectory() as tmp:
         files = {where(cfg, s) for _, s in srcs}

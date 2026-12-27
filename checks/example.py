@@ -75,9 +75,9 @@ def limits():
 
 
 def animate():
-    out = OUT / "turn.step"
+    out = OUT / "turn.glb"
     code, text = run("animate", EX / "mechanism.toml", "--setup", "正常", "--out", out)
-    return [("動畫輸出", code == 0 and out.stat().st_size > 1e5 and Path(f"{out}.json").exists(), str(out.relative_to(ROOT)) if code == 0 else text[-300:])]
+    return [("動畫輸出", code == 0 and out.stat().st_size > 5e4 and out.read_bytes()[:4] == b"glTF", str(out.relative_to(ROOT)) if code == 0 else text[-300:])]
 
 
 def update():

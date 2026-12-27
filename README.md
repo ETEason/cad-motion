@@ -1,12 +1,12 @@
 # cad-motion
 
-機構模擬與計算工具，搭配 [text-to-cad](https://github.com/earthtojake/text-to-cad)（cadgen）使用。每個 CAD 專案寫一份設定檔，就能：
+機構模擬與計算工具，搭配 [text-to-cad](https://github.com/earthtojake/text-to-cad)使用。每個 CAD 專案寫一份設定檔，就能：
 
 - 用**精確求解器**算封閉連桿的位置和角度（四連桿、曲柄滑塊、X 連桿……）；
 - 每個做動都有**物理極限**（止擋、行程、零件相碰），走到就停並說明原因；極限可以用 CAD 實體找出來、核對；
 - 用原始 **CAD 實體**檢查整段動作有沒有干涉、從幾度開始撞、最小間隙多少；
 - 用 **MuJoCo** 看重力、止擋、摩擦，並用滑鼠拖拉；
-- 在瀏覽器裡用真實 CAD 外形操作、播放動作，或輸出成 CAD Viewer 動畫；
+- 在瀏覽器裡用真實 CAD 外形操作、播放動作，或輸出成 GLB 動畫，用 text-to-cad 的 Viewer 播放；
 - 用**滑桿計算頁**調尺寸和位置，馬上看數值、合格範圍、圖表和 3D。
 - 滑桿兩端就是目前的物理極限，會跟著其他滑桿變，不會出現拉得到卻做不到的位置。
 - 游標放在滑桿上可以用**滾輪**調（按住 Shift 一次一小格）；點過滑桿後用方向鍵調，點一下 3D 畫面後方向鍵改成轉視角。說明在游標停在**名稱**上時才出現。
@@ -31,7 +31,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.5.0.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.6.0.zip" cad-motion --help
 ```
 
 **下載原始碼**：
@@ -55,7 +55,7 @@ uv run --extra cad cad-motion check     mechanism.toml            # 檢查設定
 uv run --extra cad cad-motion limits    mechanism.toml --setup 正常   # 用 CAD 找每個驅動會碰到東西的位置，核對寫的極限
 uv run --extra cad cad-motion solve     mechanism.toml            # 印出整段範圍的量測值
 uv run --extra cad cad-motion clearance mechanism.toml            # 全程干涉檢查；有干涉時結束碼是 2（範例的「有擋塊」故意會撞）
-uv run --extra cad cad-motion animate   mechanism.toml            # 輸出 STEP＋動畫，用 CAD Viewer 開
+uv run --extra cad cad-motion animate   mechanism.toml            # 輸出 GLB 動畫，用 text-to-cad 的 Viewer 開
 uv run --extra cad cad-motion update    mechanism.toml --setup 正常   # 模型改過之後：比對轉軸，重做極限、干涉、動畫；加 --watch 會存檔就重做
 uv run --extra cad cad-motion view      mechanism.toml            # 操作介面 http://127.0.0.1:8090
 uv run --extra cad cad-motion calc      calc.py                   # 滑桿計算頁 http://127.0.0.1:8091
@@ -73,7 +73,7 @@ uv run --extra cad cad-motion calc      calc.py                   # 滑桿計算
 - 間隙是 CAD 的理想尺寸，不含列印誤差、孔的鬆動和變形。
 - 使用情境只影響顯示和物理模式的道具，不影響求解、極限和干涉。
 - 只檢查會相對移動的零件，以及設定檔寫的動作順序。
-- STL 沒有曲面，體積和間隙只用網格算；動畫輸出不支援 STL。
+- STL 沒有曲面，體積和間隙只用網格算。
 
 ## 測試
 
