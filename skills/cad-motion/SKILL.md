@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.1.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.4.2.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -102,6 +102,10 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 - 實體做不到的（行程到底、撞到、夾不住、對不到焦）在 `Output` 寫 `stop=True`，滑桿兩端會自動縮到做得到的範圍，算不出來的數字也拉不到；只是不理想的留給 ⚠。
 - 重點寫 `key=True`（5～8 項），打開頁面只看到這些；用使用者習慣的單位（例如螢幕寫吋），不要把算得出來的都攤開。
 - 使用者實際會動手調的（高度、距離、角度）都要有滑桿，不要只當成算出來的結果；公式會自動對準的，就做成「相對自動位置的微調」，預設 0。調完要照著裝的數字（離地高度、尺標）列為重點。
+- **先查實物能不能調，再加滑桿。** 每支滑桿都要說得出是哪個零件在動（哪支螺絲、哪條槽、哪個刻度），範圍照那個零件的行程。先讀專案的說明和模型；查不到就問，不要因為公式算得出來就加。
+  - 只能靠墊片、重印、重裁改變的，不是平常的調整：不放滑桿，或標 `settled=True`。
+  - 使用者要的參數實物做不到時，先說明做不到、真正能調的是什麼，再決定要不要做；要看裝歪的影響，用文字給數字就好。
+  - 建議使用者怎麼調的時候也一樣，只建議實物做得到的動作。
 - 分清楚階段：還在設計的尺寸放前面；已經下單或印好的寫 `settled=True` 收起來，把位置留給安裝和使用時會調的。
 - 滑桿停在某處，要先確認是真的零件擋住，還是公式的假設擋住（例如「距離一定不變」）；是假設就改公式，不要當成物理極限。
 - 公式要寫出處，並和原始碼或實測比對過才交給使用者。
