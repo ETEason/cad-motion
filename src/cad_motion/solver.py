@@ -137,15 +137,10 @@ class Mechanism:
         self.limited = False                           # 走到起始姿勢之前先不管
 
         q0 = dict.fromkeys(self.moving, 0.0)
-        A = self._jac(q0, self._free)
-        self._basis = np.linalg.qr(A)[0] if self._free else None
-        self._sign0 = 1.0
-        _, s = self._orientation(q0, check=False)
-        if self._free and s < SINGULAR:
-            n = len(self._free) - np.linalg.matrix_rank(A, tol=SINGULAR)
+        if self._free and self._margin(q0) < SINGULAR:
+            n = len(self._free) - np.linalg.matrix_rank(self._jac(q0, self._free), tol=SINGULAR)
             raise SolveError(f"還有 {n} 個自由度沒有決定（從動關節：{', '.join(self._free)}）。"
                              "請把其中的關節加到 [drives] 或寫 lock；若參考姿勢剛好在死點，請換一個參考姿勢")
-        self._sign0 = self._orientation(q0, check=False)[0]
         self.pose = self._make(q0)
         self._walk({**{j: 0.0 for j in self.drives.values()}, **self.locks})
         start = {k: float(np.clip(0.0, *self.drive_range(k))) for k in self.drives}
@@ -351,15 +346,20 @@ class Mechanism:
         full, pts = self._jac(q, self._free), self._jac(q, self._free, axis_rows=False)
         return np.linalg.matrix_rank(full, tol=SINGULAR) == np.linalg.matrix_rank(pts, tol=SINGULAR)
 
-    def _orientation(self, q, check=True):
-        """(方向, 最小奇異值)。方向變號＝越過死點、換到另一組解。"""
+    def _margin(self, q, A=None) -> float:
+        """離死點多遠：最小奇異值。A：已經算好的 _jac。"""
         if not self._free:
-            return 1.0, 1.0
-        A = self._jac(q, self._free)
-        if A.shape[0] < len(self._free):
-            return 1.0, 0.0
-        sign = np.sign(np.linalg.det(self._basis.T @ A))
-        return sign * self._sign0 if check else sign, float(np.linalg.svd(A, compute_uv=False)[-1])
+            return 1.0
+        A = self._jac(q, self._free) if A is None else A
+        return float(np.linalg.svd(A, compute_uv=False)[-1]) if A.shape[0] >= len(self._free) else 0.0
+
+    @staticmethod
+    def _flipped(A, B) -> bool:
+        """從 A 走一小步到 B，方向變號了嗎？變號＝越過死點、換到另一組解。
+
+        一定要和上一步比：迴路有多餘的（平行連桿接好幾支），方程式比未知數多，離參考姿勢遠了投影就會變號，那不是死點。"""
+        Q, R = np.linalg.qr(A)
+        return np.linalg.det(R) * np.linalg.det(Q.T @ B) <= 0
 
     def _make(self, q) -> Pose:
         D = self._fk(q)
@@ -371,7 +371,7 @@ class Mechanism:
             if l.type == "revolute":
                 u = _unit(l.axis)
                 ang = max(ang, float(np.arcsin(min(1.0, np.linalg.norm(np.cross(Ra @ u, Rb @ u)))) / RAD))
-        return Pose(dict(q), D, gap, ang, self._orientation(q)[1])
+        return Pose(dict(q), D, gap, ang, self._margin(q))
 
     # ---- 連續追蹤 ----
     def _walk(self, target: dict[str, float]):
@@ -403,7 +403,7 @@ class Mechanism:
             h /= 2
             if h < MIN_FRACTION * hmax:
                 at = "、".join(f"{n} = {q[n]:.3f}" for n in target if delta[n])
-                raise SolveError(f"在 {at} 之後走不下去：機構到了極限或死點（死點餘裕 {self._orientation(q)[1]:.2g}）")
+                raise SolveError(f"在 {at} 之後走不下去：機構到了極限或死點（死點餘裕 {self._margin(q):.2g}）")
         self.pose = self._make(q)
 
     def _step(self, q, given):
@@ -415,7 +415,8 @@ class Mechanism:
         x0 = np.array([q[n] for n in self._free]) * scale
         names = list(given)
         dp = np.array([(new[n] - q[n]) * self._scale[n] for n in names])
-        pred = -np.linalg.lstsq(self._jac(q, self._free), self._jac(q, names) @ dp, rcond=None)[0]
+        A = self._jac(q, self._free)
+        pred = -np.linalg.lstsq(A, self._jac(q, names) @ dp, rcond=None)[0]
 
         def at(x):
             return {**new, **dict(zip(self._free, x / scale))}
@@ -426,5 +427,5 @@ class Mechanism:
             return None
         if np.linalg.norm(r.x - x0 - pred) > 0.2 * np.linalg.norm(pred) + 1e-6 * self.length:
             return None
-        sign, s = self._orientation(out)
-        return out if sign > 0 and s > SINGULAR else None
+        B = self._jac(out, self._free)
+        return out if self._margin(out, B) > SINGULAR and not self._flipped(A, B) else None

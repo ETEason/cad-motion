@@ -269,7 +269,9 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
     hits = sum(g < 0 for d in after.values() for g in d.values())
     rows = compare_gaps(after, before, cfg.clearance.near)
     small = [g for d in after.values() for g in d.values() if g > 1e-6]
-    say("干涉：" + (f"✗ {hits} 組撞到" if hits else "沒有") + (f"；最小間隙 {min(small):.2f} mm" if small else ""))
+    touch = sum(0 <= g <= 1e-6 for d in after.values() for g in d.values())
+    say("干涉：" + (f"✗ {hits} 組撞到" if hits else "沒有") + (f"；{touch} 組貼著接觸（間隙 0），看報告確認是不是本來就該貼著" if touch else "")
+        + (f"；{'其他' if touch else ''}最小間隙 {min(small):.2f} mm" if small else ""))
     for r in rows[:12]:
         say("  " + r)
     if len(rows) > 12:

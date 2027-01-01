@@ -472,8 +472,15 @@ def check(cfg: Config, setup: str, steps: list[dict], motion="", device="auto", 
         m = float(p.rows[:, 2].min())
         if abs(g - m) > TOUCH + 1e-3:                  # 兩種獨立算法應該只差網格誤差
             raise RuntimeError(f"{p.a.name} × {p.b.name} 在 {route.say(s)}：CAD 間隙 {g:.4f}，網格間隙 {m:.4f}，不一致")
-    more = [(p, float(s)) for p in rest if 1e-6 < p.gap <= TOUCH for s in p.rows[p.rows[:, 2].argmin(), :2]]
-    n_exact += len(more)                                # 差一點點就碰到：那一段的兩端也算（例如起點貼著、一動就分開）
+    more, turns = [], np.arange(len(route.points), dtype=float)
+    for p in rest:                                      # 上面取的是每一段的中點；最小值常在動作的頭尾和轉折點，那裡也要算
+        if p.gap > 1e-6:
+            X = rel(p.a, p.b, turns)
+            g = sweep.scan(tris[id(p.a)], tris[id(p.b)], X, X, X, near, TOUCH)[0]
+            m = p.rows[:, 2].argmin()
+            S = {*turns[g < p.rows[m, 2] - 1e-3], *(p.rows[m, :2] if p.gap <= TOUCH else ())}       # 差一點點就碰到：那一段的兩端也算
+            more += [(p, float(s)) for s in S]
+    n_exact += len(more)
     for (p, s), g in zip(more, exact.map(_gap, [(*idx(p), one(p, s), p.gap) for p, s in more])):
         if g < p.gap:
             p.gap, p.gap_at = g, s

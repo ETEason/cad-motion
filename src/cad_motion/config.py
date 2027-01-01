@@ -315,12 +315,25 @@ class SceneModel(Source):
 Light = Literal["day", "on", "off", "night"]
 
 
+class Window(_Strict):
+    """指定窗戶在哪：百葉窗、窗簾這種裝在窗上的東西用。"""
+
+    at: Vec3                                   # 窗戶中心；會貼到最近的那面牆
+    size: tuple[float, float]                  # 寬、高
+
+    @model_validator(mode="after")
+    def _big(self):
+        if min(self.size) <= 0:
+            raise ValueError("size 要寫成 [寬, 高]，都大於 0")
+        return self
+
+
 class Scene(_Strict):
     """使用情境。只影響顯示和物理模式的道具。"""
 
     use: Literal["none", "desk", "room"] = "none"     # 打開頁面時用哪一個；畫面上隨時可以換
     light: Light = "day"
-    window: bool = True                        # 沒有窗戶時沒有白天，只分開燈、關燈
+    window: bool | Window = True               # false＝沒有窗戶，也就沒有白天；房間可以指定位置和大小
     floor: float | None = None                 # 桌面或地板的高度；省略＝機構最低的地方
     height: float | None = Field(None, gt=0)   # 房間：天花板離地板多高；省略＝自動
     space: tuple[Range, Range] | None = None   # 房間的範圍 [[x0, y0], [x1, y1]]；省略＝自動

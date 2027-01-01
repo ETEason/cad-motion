@@ -316,14 +316,15 @@ def _yaw(right):
     return float(np.degrees(np.arctan2(right[1], right[0])))
 
 
-def _window(c, inward, w, h, night):
-    """窗：中心 c，朝 inward。"""
+def _window(c, inward, w, h, night, plain=False):
+    """窗：中心 c，朝 inward。plain＝只有外框，沒有中間的窗格和窗台（窗前裝了別的東西）。"""
     side = np.cross([0, 0, 1.0], inward)
     up, o = np.array([0, 0, 1.0]), np.array(c, float) + 4 * inward
     view = _sheet(o - side * w / 2 - up * h / 2, side * w, up * h, image=outside(night), fit=(tuple(side), (0, 0, 1), w, h), glow=0.9 if night else 1.0, color="#000000")
     bar = lambda along, at, long, t=46: _oriented((long, 40, t) if along else (t, 40, long), o + side * at[0] + up * at[1] + 12 * inward, side, color="#F4F1EA")
-    M = [bar(True, (0, h / 2), w + 46), bar(True, (0, -h / 2), w + 46), bar(False, (-w / 2, 0), h), bar(False, (w / 2, 0), h), bar(False, (0, 0), h, 30), bar(True, (0, h * 0.18), w, 22)]
-    M.append(_oriented((w + 130, 110, 24), o - up * (h / 2 + 34) + 50 * inward, side, color="#F4F1EA"))
+    M = [bar(True, (0, h / 2), w + 46), bar(True, (0, -h / 2), w + 46), bar(False, (-w / 2, 0), h), bar(False, (w / 2, 0), h)]
+    if not plain:
+        M += [bar(False, (0, 0), h, 30), bar(True, (0, h * 0.18), w, 22), _oriented((w + 130, 110, 24), o - up * (h / 2 + 34) + 50 * inward, side, color="#F4F1EA")]
     return Item("窗", [view, *M], shadow=False)
 
 
@@ -431,9 +432,13 @@ def _fixture(at, on, size=600.0):
 
 def _room(lo, hi, floor, back, right, space, height, lamp, has_window, light, busy, props):
     A, B = np.min([x for x, _ in busy], 0), np.max([x for _, x in busy], 0)
+    fixed = None if isinstance(has_window, bool) else has_window     # 指定了窗戶的位置（config.Window）
     if space is None:                                               # 至少 3.2 × 3.2 m，四周留走道
         c, e = (A + B)[:2] / 2, np.maximum((B - A)[:2] / 2 + 900, 1600)
-        space = (c - e, c + e)
+        space = np.array([c - e, c + e])
+        if fixed:                                                   # 牆就在窗戶那裡：最近的那面牆移過去
+            side, k = np.unravel_index(abs(space - fixed.at[:2]).argmin(), (2, 2))
+            space[side, k] = fixed.at[k]
     (x0, y0), (x1, y1) = space = tuple(np.array(p, float) for p in space)
     top = floor + height if height else max(floor + 2500, B[2] + 150)
     c = np.array([(x0 + x1) / 2, (y0 + y1) / 2, floor])
@@ -454,7 +459,12 @@ def _room(lo, hi, floor, back, right, space, height, lamp, has_window, light, bu
         hit = sum(1 for a, b in busy if (b[:2] > (m - half)[:2]).all() and (a[:2] < (m + half)[:2]).all() and b[2] > floor + 950)
         return hit, n @ back > -0.5, abs(n @ back) < 0.5 and n @ right > 0
     window = None
-    if has_window:
+    if fixed:
+        at = np.array(fixed.at, float)
+        n, o, *_ = min(walls, key=lambda w: abs((at - w[1]) @ w[0]))
+        window = at - ((at - o) @ n) * n
+        items.append(_window(window, n, *fixed.size, light != "day", plain=True))
+    elif has_window:
         n, o, u, long = min(walls, key=clear)
         wide, tall = min(1500.0, 0.7 * long), 1200.0
         window = o + u / 2 + np.array([0, 0, min(950 + tall / 2, H - tall / 2 - 200)])

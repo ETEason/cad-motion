@@ -150,3 +150,39 @@ def test_limits_command_finds_contact(tmp_path, capsys):
     slab(tmp_path, 30)                                                    # 寫得太寬：要抓到，結束碼 2
     assert main(["limits", str(tmp_path / "m.toml")]) == 2
     assert "多了 4.99" in capsys.readouterr().out
+
+
+def test_limits_tell_where_contact_starts(tmp_path, capsys):
+    """接觸面只有 0.5 mm²：要多走 2 mm 才累積到 1 mm³，但一碰到就要說。"""
+    from cad_motion.cli import main
+    bd = pytest.importorskip("cadgen").build123d
+    slab(tmp_path, 26.5)
+    box = lambda l, s, at: (b := bd.Solid.make_box(*s).moved(bd.Location(tuple(p - q / 2 for p, q in zip(at, s)))), setattr(b, "label", l))[0]
+    bd.export_step(bd.Compound(children=[box("wall R", (4, 0.5, 1), (32, 0, 0)), box("wall L", (4, 40, 40), (-22, 0, 0)), box("block", (10, 10, 10), (0, 0, 0))], label="t"), str(tmp_path / "t.step"))
+    assert main(["limits", str(tmp_path / "m.toml")]) == 0
+    out = capsys.readouterr().out
+    assert "27.00 mm 碰到" in out and "25.04 mm 就開始接觸，設定多了 1.46" in out
+
+
+def test_limits_search_past_one_turn(tmp_path):
+    """減速機構用旋鈕當驅動：要轉 1250° 才碰到，不能只找 360°。"""
+    from cad_motion.config import load
+    from cad_motion.limits import search
+    slab(tmp_path, 25)
+    f = tmp_path / "m.toml"
+    f.write_text(f.read_text(encoding="utf-8").replace('joint = "j"', 'joint = "k"') + '''[parts.knob]
+mass = { kg = 0.1 }
+com = [0, 0, 60]
+[joints.k]
+type = "revolute"
+parent = "wall"
+child = "knob"
+at = [0, 0, 60]
+axis = [1, 0, 0]
+range = [-750, 1250]
+[[couplings]]
+joint = "j"
+terms = { k = 0.02 }
+''', encoding="utf-8")
+    down, up = search(load(f), None, grid=5).ways
+    assert (down.at, up.at) == (pytest.approx(-750, abs=3), pytest.approx(1250, abs=3)) and "wall R" in up.why

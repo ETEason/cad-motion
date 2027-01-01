@@ -116,3 +116,21 @@ def test_coplanar_bars_crossing(tmp_path):
     assert len(p.hits) == 1 and v == pytest.approx(10 * 100 / np.sin(np.radians(30)), rel=0.01)
     for s, v in p.volumes.items():
         assert v == pytest.approx(1000 / np.sin(np.radians(r.route.drives(s)["d"])), rel=0.01)
+
+
+def test_smallest_gap_at_the_end_of_travel(tmp_path):
+    """越走越近：最小間隙在終點，不是最後一段的中點。"""
+    r = case(tmp_path, {"wall": solid((10, 40, 40), (40, 0, 0)), "block": solid((10, 10, 10), (0, 0, 0))}, range="[0, 29.7]", extra="[clearance]\nnear = 3\n")
+    p, = r.pairs
+    assert p.gap == pytest.approx(0.3, abs=1e-6) and r.route.drives(p.gap_at)["d"] == pytest.approx(29.7)
+
+
+def test_coloured_step_can_be_sent_to_workers(tmp_path):
+    """FreeCAD 匯出的 STEP 每個實體都有顏色；實體要存得成檔才交得出去。"""
+    import pickle
+    from cad_motion.solids import load_bodies
+    a, b = solid((10, 40, 40), (40, 0, 0)), solid((10, 10, 10), (0, 0, 0))
+    a.color, b.color = bd.Color("red"), bd.Color("blue")
+    case(tmp_path, {"wall": a, "block": b}, range="[0, 20]")
+    for x in load_bodies(load(tmp_path / "m.toml")):
+        assert pickle.loads(pickle.dumps(x.solid)).volume == pytest.approx(x.solid.volume)

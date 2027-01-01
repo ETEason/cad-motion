@@ -104,7 +104,7 @@ def test_opens_at_the_first_frame_with_every_clip_complete(made):
 def test_parts_left_out_of_a_setup_are_hidden(made):
     cfg, g = made
     size = {(a["name"], p): np.ptp(g.world(p, a, 1.0), 0).max() for a in g.j["animations"] for s in cfg.setups.values() for p in s.omit}
-    assert size and {a["name"].split()[-1] for a in g.j["animations"] for p in [k[1] for k in size] if size[a["name"], p] < 1e-6} == {n for n, s in cfg.setups.items() if s.omit}
+    assert size and {a["name"].split()[-1] for a in g.j["animations"] for p in [k[1] for k in size] if size[a["name"], p] < 1e-3} == {n for n, s in cfg.setups.items() if s.omit}
     assert max(size.values()) > 1
 
 

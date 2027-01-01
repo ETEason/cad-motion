@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from cad_motion import scenery
-from cad_motion.config import ConfigError, Scene, load, parse
+from cad_motion.config import ConfigError, Scene, Window, load, parse
 from cad_motion.physics import Physics
 from cad_motion.solver import Mechanism
 
@@ -127,3 +127,15 @@ def test_scene_errors_point_at_the_place(change, message):
     parse(base)
     with pytest.raises(ConfigError, match=message):
         parse(base | change)
+
+
+def test_window_can_be_placed_behind_the_mechanism():
+    """百葉窗、窗簾：窗戶指定在機構後面，牆跟著過去，白天的光從那裡進來。"""
+    w = Window(at=(0, 45, 500), size=(600, 1100))
+    s = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), floor=-900, window=w, light="day")
+    assert s.window == pytest.approx((0, 45, 500)) and s.inward == pytest.approx((0, -1, 0)) and s.space[1][1] == 45
+    got = next(i for i in s.items if i.name == "窗")
+    v = np.concatenate([m.v for m in got.meshes])
+    assert np.ptp(v[:, 0]) == pytest.approx(646, abs=1) and v[:, 1].min() > 0          # 外框不會穿過機構
+    far = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), space=((-2000, -3000), (2000, 60)), window=w, light="day")
+    assert far.window == pytest.approx((0, 60, 500))                                   # 牆已經寫好：窗戶貼到牆上

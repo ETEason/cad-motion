@@ -114,3 +114,20 @@ def test_jacobian_matches_finite_difference():
         h = 1e-4
         fd = (m._residual({**q, n: q[n] + h}) - m._residual({**q, n: q[n] - h})) / (2 * h * m._scale[n])
         assert np.allclose(J[:, i], fd, atol=1e-6)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 12])
+def test_redundant_parallel_links_go_all_the_way(n):
+    """平行連桿（百葉窗的拉桿）接好幾支，方程式比未知數多：真的拉成一直線（101.3°、−78.7°）才停，和接幾支無關。"""
+    y, z = -47.5, 9.5
+    turn = lambda parent, child, at: dict(type="revolute", parent=parent, child=child, at=at, axis=(1, 0, 0), range=(-180, 180))
+    d = {"schema": 1, "name": "t", "parts": {"base": {"fixed": True}, "rod": {}, **{f"s{k}": {} for k in range(n + 1)}},
+         "joints": {**{f"s{k}": turn("base", f"s{k}", (0, 0, 73 * k)) for k in range(n + 1)}, "rod": turn("s0", "rod", (0, y, z))},
+         "loops": [dict(name=f"p{k}", type="revolute", a="rod", b=f"s{k}", at=(0, y, z + 73 * k), axis=(1, 0, 0)) for k in range(1, n + 1)],
+         "drives": {"a": {"joint": "s0"}}}
+    for way, dead in ((1, 180 - np.degrees(np.arctan2(-y, z))), (-1, -np.degrees(np.arctan2(-y, z)))):
+        m = Mechanism(parse(d))
+        m.goto(a=dead - 0.5 * way)
+        assert all(m.pose.joints[f"s{k}"] == pytest.approx(dead - 0.5 * way, abs=1e-5) for k in range(n + 1))
+        with pytest.raises(SolveError, match="死點"):
+            m.goto(a=dead + 5 * way)

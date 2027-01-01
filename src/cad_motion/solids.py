@@ -128,6 +128,8 @@ def assign(cfg: Config, listing):
 def load_bodies(cfg: Config, omit=()) -> list[Body]:
     """依 parts.*.source 讀出實體。"""
     got = assign(cfg, lambda path, stl: [(path.stem, "", read_stl(path))] if stl else leaves(path))
+    if any(not src.stl for _, src, *_ in got):
+        from cadgen import build123d as bd
     bodies, seen = [], Counter()
     for part, src, label, ref, x in got:
         if part in omit:
@@ -139,6 +141,7 @@ def load_bodies(cfg: Config, omit=()) -> list[Body]:
                 s = MeshSolid(s.v * src.scale, s.f).moved_by(R, t)
                 lo, hi = s.v.min(0), s.v.max(0)
             else:
+                s = bd.Solid(s.wrapped)                   # 只留幾何：顏色和上層組合件會讓它存不成檔，交不出去給子程序
                 s = s.moved(location(R, t)) if moved else s
                 b = s.bounding_box()
                 lo, hi = np.array([*b.min]), np.array([*b.max])

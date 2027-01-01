@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.6.0.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.0.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -48,6 +48,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 | 8. 出圖或列印 | 有裝的話用 text-to-cad 的工程圖、列印檢查、切片等 skill | — |
 
 只需要其中幾步就只做那幾步。沒有封閉迴路或會動的零件時，跳過 2～5。
+**有做動畫就一起給互動頁**（第 5 步），並用一句話說明差別：CAD Viewer 的動畫只能播放；`view` 的頁面能拉滑桿、看極限、開物理模式和使用情境。只給動畫，使用者會以為模擬就只有這樣。
 
 ## 做一份機構設定
 
@@ -59,13 +60,16 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    - `joints`：排成樹，每個活動零件剛好當一次 `child`。接不完的接點寫在 `[[loops]]`。
    - `at`、`axis`：直接從 CAD 原始碼的常數抄，不要目測。單位 mm、度。
    - `drives`：使用者能拉的那幾個自由度；數量要等於機構真正的自由度，迴路才有唯一解。
+   - 很多相同的單元（百葉窗的葉片、履帶的節）：每個各寫一組 `parts`、`joints`、`loops`，用一小段腳本產生 TOML 就好。平行連桿的迴路全部都寫，多餘的迴路不影響求解。
+   - 齒輪、蝸桿的 `couplings`：比例的正負號要驗證。齒有畫出來時，把比例反過來跑一次 `limits`，應該轉一點點就互卡；兩種方向都不卡或都卡，就是 `at`、比例或齒的相位有錯。文件寫的方向和模型不同時，告訴使用者，不要自己選一個。
+   - 沒有安裝的備用件：不要列進 `labels`，`check` 會說它沒用到，那是對的。只有某些組態才拿掉的，用組態的 `omit`。
    - `range`、`stops`：**每個會動的關節都要寫實際的物理極限和是什麼擋住的**，走到就停。真的能一直轉才寫 `continuous = true`。
      極限會跟著別的關節變的（沒收好腳架就不能折到底），寫 `[[interlocks]]`。找法見 config.md 最後一節。
    - 重量寫 `[[materials]]` 的密度，由 CAD 體積算。量過的標 `basis = "measured"`，猜的標 `"assumed"`。
 3. **檢查**，有錯先照訊息改（會指出零件和欄位）：
    ```bash
    cad-motion check mechanism.toml       # 名稱、轉軸和 CAD 的孔對不對得上、能不能求解、重量、假設值、漏掉的零件
-   cad-motion limits mechanism.toml      # 用 CAD 找每個驅動真的會碰到東西的位置，核對寫的極限；結束碼 2＝極限太寬
+   cad-motion limits mechanism.toml      # 用 CAD 找每個驅動真的會碰到東西的位置，核對寫的極限；結束碼 2＝極限太寬。印出「就開始接觸」時，極限寫那個數字
    cad-motion solve mechanism.toml       # 印出整段範圍的量測值；拿幾個點和手算或原始碼比
    ```
 4. **干涉和動畫**（要寫 `[motions]`）：
@@ -74,6 +78,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    cad-motion animate mechanism.toml     # 輸出 GLB 動畫：out/<動作>.glb
    ```
    GLB 照 cad skill「Show the model」的方法開給使用者看，在「動畫」選組態、按播放。每個組態一段，走到底會倒著播回來；STL 零件也可以。
+   要自己看某個姿勢的樣子，開 `view` 用 `poses` 切換再截圖；Viewer 的 GLB 截圖指令只畫起始姿勢。
    Viewer 開的 GLB 是網格，量尺寸要開原本的 STEP。用 0.7 版輸出的「STEP＋.animation.js」舊動畫，新版 Viewer 打得開但不會動，重跑一次 `animate` 即可。
 5. **給使用者操作**：在背景執行，然後給網址。
    ```bash
@@ -85,7 +90,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 
 6. **放進使用情境**（可省略；給人看成品、或要判斷使用時的視線和擺放時才寫）：設定檔加 `[scene]`、`[eyes]`、`[scenarios]`，計算頁用 `SCENE`、`Eye`、`SCENARIOS`。
    - 桌上的東西用 `desk`，掛在牆上、門上或人會走動的用 `room`；家具有 CAD 就寫 `[[scene.models]]`，不要另外寫程式畫。
-   - 房間照實際的樣子寫：家具靠哪面牆（`space`）、天花板高（`height`）、有沒有窗（`window`）、燈在哪（`lamp`）。不知道的先問或標明是估計。
+   - 房間照實際的樣子寫：家具靠哪面牆（`space`）、天花板高（`height`）、有沒有窗、窗在哪（`window`；百葉窗、窗簾這種裝在窗上的，一定要指定位置）、燈在哪（`lamp`）。不知道的先問或標明是估計。
    - `eyes` 寫使用者真的會待的位置（坐著、躺著、站著）；`scenarios` 只做 2～4 個，每個對應一種實際用法。
    - 看螢幕、投影用 `light = "off"`：房間只有畫面照出來的光。
    - 情境不影響求解、極限和干涉。道具只有 `view` 的物理模式能拖；計算頁的道具只是擺設。沒寫 `collision` 的零件用凸包碰道具，凹處會被填滿。
@@ -163,6 +168,8 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 死點餘裕接近 0 | 連桿快拉成一直線，位置對誤差很敏感；避開那一段或換驅動 |
 | `check` 說「轉軸：✗ 和 CAD 的孔對不上」 | `at` 抄錯，或模型改過；訊息有 CAD 裡孔的位置 |
 | 往反方向轉 | `axis` 用右手定則；把方向反過來 |
+| 「貼著接觸（間隙 0）」 | 不算干涉，但要逐組確認：止擋、壓入配合本來就該貼著；不該貼著的就是間隙不夠 |
+| `cad glb snapshot` 說讀不了 GLB | 0.6 版輸出、又有用 `omit` 的動畫；重跑一次 `animate` |
 | 一開始就報干涉 | 本來就壓在一起的配合，寫進 `[[clearance.expected]]` 並註明原因；先確認不是模型真的重疊 |
 | 物理模式掉下去穿過止擋 | `stop_model = "contact"` 但沒寫 `collision` |
 | 鋁管太重 | CAD 畫成實心；在 `[[materials]]` 用 `kg_each` 寫實際重量 |

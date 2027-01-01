@@ -22,6 +22,7 @@ KEY = 2.0                        # 一格最多走起始取樣（1°、2 mm）�
 FPS = 15                         # 每秒至少幾格；加減速才會順
 SECONDS = 3.0                    # 每個步驟播幾秒
 HOLD = 1.0                       # 走到底停多久，再倒著播回來
+HIDDEN = 1e-6                    # glTF 沒有「隱藏」，用縮到看不見代替；寫 0 的話有些讀檔程式（OCCT）整個檔案都打不開
 Y_UP = [-(0.5 ** 0.5), 0.0, 0.0, 0.5 ** 0.5]      # 繞 X 轉 −90°：Z 朝上 → Y 朝上
 
 
@@ -65,7 +66,11 @@ class _Buffer:
 def write(cfg: Config, motion: str, setups, out: Path) -> Path:
     if motion not in cfg.motions:
         raise ConfigError(f"沒有動作「{motion}」；有的是 {', '.join(cfg.motions) or '（沒有寫 [motions]）'}")
-    mo, pieces = cfg.motions[motion], load_pieces(cfg)
+    mo = cfg.motions[motion]
+    names = setups or mo.setups or list(cfg.setups) or [None]
+    routes = [Route(cfg, s, mo.steps) for s in names]
+    shown = {p for r in routes for p in r.names}
+    pieces = [q for q in load_pieces(cfg) if q.part in shown]               # 每個組態都拿掉的零件不寫進去
     if not pieces:
         raise ConfigError("沒有任何零件寫 source，無法輸出動畫")
     buf, nodes, meshes, materials = _Buffer(), [{"name": cfg.name, "rotation": Y_UP, "children": []}], [], {}
@@ -90,8 +95,6 @@ def write(cfg: Config, motion: str, setups, out: Path) -> Path:
             nodes.append({"name": q.label, "mesh": len(meshes) - 1})
 
     # 動畫：每段都寫齊所有會動的零件，換段播放時才不會留下上一段的位置
-    names = setups or mo.setups or list(cfg.setups) or [None]
-    routes = [Route(cfg, s, mo.steps) for s in names]
     gone = {p for r in routes for p in r.mech.setup.omit if p in node}
     clips = []
     for s, r in zip(names, routes):
@@ -114,8 +117,8 @@ def write(cfg: Config, motion: str, setups, out: Path) -> Path:
             flip = np.cumprod(np.r_[1, np.where(np.einsum("ij,ij->i", q[1:], q[:-1]) < 0, -1, 1)])      # 相鄰兩格同號，內插才不會繞遠路
             track(p, "rotation", time, q * flip[:, None], "LINEAR", "VEC4")
             track(p, "translation", time, (R[:, j] @ center[p] + t[:, j]) * M, "LINEAR", "VEC3")
-        for p in sorted(gone):                                           # glTF 沒有「隱藏」，用縮成 0 代替
-            track(p, "scale", ends, np.full((2, 3), 0.0 if p in r.mech.setup.omit else 1.0), "STEP", "VEC3")
+        for p in sorted(gone):
+            track(p, "scale", ends, np.full((2, 3), HIDDEN if p in r.mech.setup.omit else 1.0), "STEP", "VEC3")
         clips.append({"name": f"{mo.label or motion} {s or ''}".strip(), "samplers": samplers, "channels": channels})
 
     doc = {"asset": {"version": "2.0", "generator": "cad-motion"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes,
