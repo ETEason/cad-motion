@@ -153,11 +153,14 @@ def test_sunlight_only_comes_through_the_window():
     d = P - sun
     a, b, c = T[:, 0] - sun, T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]                      # 太陽到每一點的線段穿過哪些三角形
     n = np.cross(b, c)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        k = (a * n).sum(1) / (d @ n.T)
-        h = k[..., None] * d[:, None] - a
-        u, v = ((x * n).sum(-1) / (n * n).sum(-1) for x in (np.cross(h, c), np.cross(b, h)))
-        dark = ((k > 0) & (k < 1) & (u >= 0) & (v >= 0) & (u + v <= 1)).any(1)
+
+    def blocked(d):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            k = (a * n).sum(1) / (d @ n.T)
+            h = k[..., None] * d[:, None] - a
+            u, v = ((x * n).sum(-1) / (n * n).sum(-1) for x in (np.cross(h, c), np.cross(b, h)))
+            return ((k > 0) & (k < 1) & (u >= 0) & (v >= 0) & (u + v <= 1)).any(1)
+    dark = np.concatenate([blocked(x) for x in np.array_split(d, 60)])                  # 分批算，不然要用好幾 GB
     cross = sun + d * ((45 + 28 - sun[1]) / d[:, 1])[:, None]
     gap = np.maximum(abs(cross[:, 0]) - 300, abs(cross[:, 2] - 500) - 550)
     sure = abs(gap) > 40                                                            # 牆有厚度，窗洞邊緣不算
