@@ -375,8 +375,15 @@ class Scenario(_Strict):
     setup: str | None = None
     pose: str | None = None
     scene: Literal["none", "desk", "room"] | None = None
-    light: Light | None = None
+    sky: Literal["day", "night"] | None = None # 只換窗外的天色，室內燈不動
+    light: Light | None = None                 # 窗外和室內燈一起換
     eye: str | None = None                     # "" ＝離開第一人稱
+
+    @model_validator(mode="after")
+    def _once(self):
+        if self.sky and self.light:
+            raise ValueError("sky 和 light 只能寫一個：只換窗外寫 sky，連室內燈一起換寫 light")
+        return self
 
 
 class Config(_Strict):

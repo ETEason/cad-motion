@@ -162,6 +162,7 @@ class Scenario:
     scene: str | None = None                # none、desk、room
     light: str | None = None                # day（白天、關燈）、day_on（白天開燈）、on（晚上開燈）、off（晚上關燈）
     eye: str | None = None                  # Eye 的名稱；""＝離開第一人稱
+    sky: str | None = None                  # day、night：只換窗外的天色，室內燈不動；和 light 只能寫一個
 
 
 # ---- 正式 CAD 模型 ----
@@ -524,7 +525,9 @@ def _problems(m) -> list[str]:
         if not isinstance(s, Scenario):
             out.append(f"SCENARIOS.{k}：要用 Scenario(…)")
             continue
-        out += [f"SCENARIOS.{k}.{n}：不認得 {v!r}" for n, v, ok in (("scene", s.scene, ("none", "desk", "room")), ("light", s.light, get_args(Light))) if v is not None and v not in ok]
+        out += [f"SCENARIOS.{k}.{n}：不認得 {v!r}" for n, v, ok in (("scene", s.scene, ("none", "desk", "room")), ("light", s.light, get_args(Light)), ("sky", s.sky, ("day", "night"))) if v is not None and v not in ok]
+        if s.sky and s.light:
+            out.append(f"SCENARIOS.{k}：sky 和 light 只能寫一個")
         for n, v in s.values.items():
             if n not in I:
                 out.append(f"SCENARIOS.{k}.values：沒有輸入「{n}」")

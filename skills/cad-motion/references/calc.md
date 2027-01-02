@@ -31,7 +31,7 @@ def scene(p, r):                                                          # 可�
 
 VIEW = (1, 1, 0.5)                                                        # 從哪個方向看
 SCENE = Scene(use="desk", light="day")                                    # 使用情境：none、desk、room；其他欄位（window、height、space、lamp…）同 config.md 的 [scene]
-SCENARIOS = {"最重": Scenario({"load": 40}, light="off", eye="坐姿")}    # 一鍵切換：輸入、scene、light（day、day_on、on、off）、eye；有寫的才換，eye="" 是離開第一人稱
+SCENARIOS = {"白天": Scenario(sky="day"), "夜晚": Scenario(sky="night")}  # 使用者自己不容易改的環境：sky 只換窗外、scene 換地方。一鍵到位才寫 values（輸入）、light（連室內燈）、eye；有寫的才換
 ```
 
 - **物理極限一定要寫 `stop=True`**：行程到底、撞到東西、夾不住。只是不理想的（畫質、餘裕偏小）不要寫，讓使用者看得到差多少。

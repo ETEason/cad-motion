@@ -21,13 +21,14 @@ import trimesh
 import viser
 from mjviser import ViserMujocoScene
 from mjviser.interaction import _RESUME_SECONDS, Perturbation
+from scipy.spatial.transform import Rotation
 
 from . import look, scenery, webpage
 from .config import Config, ConfigError
 from .daylight import Daylight, Dimmer
 from .geometry import color, finish, load_pieces, scene_pieces
 from .interference import Route
-from .physics import COLLIDE, SCENERY, STAND_IN, TIMESTEP, VISUAL, Physics, _frame
+from .physics import COLLIDE, SCENERY, STAND_IN, TIMESTEP, VISUAL, Physics, _frame, _wxyz
 from .solver import MAX_STEP, LimitError, Mechanism, SolveError
 from .travel import Travel
 from .units import M
@@ -156,12 +157,13 @@ class Eyes:
 
 
 class Lights:
-    """「室內燈」「白天」開關，直接看得到現在是開還是關。沒有情境時不顯示；沒有窗戶就沒有「白天」。"""
+    """「室內燈」「白天」開關，直接看得到現在是開還是關。沒有場景時不顯示；沒有窗戶、或情境已經能換白天和晚上，就沒有「白天」。"""
 
-    def __init__(self, server, events, place, use, mode):
+    def __init__(self, server, events, place, scenarios, use, mode):
         g = server.gui
+        both = {scenery.is_day(scenery.after(place, s, "off")) for s in scenarios.values() if s.sky or s.light} == {True, False}
         self.lamp = g.add_checkbox("室內燈", scenery.lamp_on(mode))
-        self.day = g.add_checkbox("白天", scenery.is_day(mode), hint="窗外的天色") if place.window else None
+        self.day = g.add_checkbox("白天", scenery.is_day(mode), hint="窗外的天色") if place.window and not both else None
         for box, k in ((self.lamp, "lamp"), (self.day, "day")):
             if box:
                 box.on_update(lambda e, k=k: events.put(("light", (k, e.target.value))) if e.client else None)     # 只收使用者按的；情境也會改它
@@ -200,7 +202,7 @@ class App:
         self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
         self.use, self.sun = cfg.scene.use, cfg.scene.lit()       # 情境、光線
         self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
-        self.days, self.shade = {}, None              # 組態 → 算窗戶透光的模型（Daylight）；白天在背景調亮度的（Dimmer）
+        self.days, self.tried, self.shade = {}, {}, None              # 組態 → 算窗戶透光的模型（Daylight）；組態 → 走過的姿勢；白天在背景調亮度的（Dimmer）
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
@@ -222,7 +224,7 @@ class App:
         if self.cfg.scenarios:
             b = g.add_button_group("情境", list(self.cfg.scenarios))
             b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
-        self.lights = Lights(self.server, self.events, self.cfg.scene, self.use, self.sun)
+        self.lights = Lights(self.server, self.events, self.cfg.scene, self.cfg.scenarios, self.use, self.sun)
         self.eyes = Eyes(self.server, list(self.cfg.eyes) or ["正面"], self.events)
         self.sliders = {}
         for k, d in self.cfg.drives.items():
@@ -300,9 +302,10 @@ class App:
                     P.append((n, np.array(s.at) + (np.array(np.meshgrid(*[(-1, 1)] * 3)).reshape(3, -1).T * half) @ _frame(s.axis).as_matrix().T))
             if not P:
                 P = [(n, mech._at[j][None]) for j in mech.order if j in mech._at for n in (self.cfg.joints[j].child,)]
-            box = []
+            box, self.tried[name] = [], []
 
             def note():
+                self.tried[name].append(mech.pose.parts)
                 for n, v in P:
                     R, t = mech.pose.parts[n]
                     w = v @ R.T + t
@@ -371,11 +374,32 @@ class App:
                     meshes[part] = a if w is None else (np.concatenate([w[0], a[0]]), np.concatenate([w[1], a[1] + len(w[0])]))
             if self.solid:
                 meshes["家具"] = join(self.solid, 0)
-            self.days[name] = Daylight(self.stage, meshes)
+            day = self.days[name] = Daylight(self.stage, meshes)
+            day.learn([(self._blockers(day, p),) for p in self._tries()])
         return self.days[name]
 
-    def _blockers(self, day):
-        """會擋住窗戶的東西現在在哪（Daylight.share 的參數）。"""
+    def _tries(self):
+        """試哪些姿勢，找窗戶最開的時候：每個驅動從頭到尾，和走過的姿勢、動作（_occupied）。"""
+        mech, out = Mechanism(self.cfg, self.mech.setup_name or None), []
+        home = mech.pose
+        for k in mech.drives:
+            lo, hi = self.cfg.setups[mech.setup_name].drive_range.get(k, (None, None)) if mech.setup_name else (None, None)
+            lo, hi = (lo, hi) if lo is not None else self.cfg.joints[mech.drives[k]].range or (0, 0)
+            for u in np.linspace(0, 1, 7):
+                try:
+                    mech.pose = home
+                    mech.goto(**{k: lo + (hi - lo) * u})
+                except (LimitError, SolveError):
+                    pass                               # 走不到那裡，停下來的地方也算
+                out.append(mech.pose.parts)
+        seen = self.tried.get(self.mech.setup_name, [])
+        return out + seen[:: max(1, len(seen) // 12)]
+
+    def _blockers(self, day, parts=None):
+        """會擋住窗戶的東西現在在哪（Daylight.share 的參數）。parts：改用求解器的這個姿勢。"""
+        if parts:
+            at = {n: (R @ self.phys._origin[n] + t, _wxyz(Rotation.from_matrix(R))) for n in day.names if n in self.mech.parts for R, t in [parts[n]]}
+            return {"家具": ((0, 0, 0), (1, 0, 0, 0)), **at}
         m, d = self.phys.model, self.phys.data
         at = {n: (d.xpos[b] / M, d.xquat[b].copy()) for n in day.names if n in self.mech.parts for b in [m.body(n).id]}
         return {"家具": ((0, 0, 0), (1, 0, 0, 0)), **at}
@@ -394,9 +418,9 @@ class App:
         self.lights.show(self.use, self.sun)
         if self.stage:
             day = self._day()
-            share = day.share(self._blockers(day)) if day else 1.0        # 先算好再點燈：晚上動過葉片，切回白天才不會閃一下
-            dim = scenery.light(self.server.scene, self.stage, self.sun, M, share=share)
-            self.shade = Dimmer(day, dim, share) if day else None
+            level = day.level(day.share(self._blockers(day))) if day else 1.0        # 先算好再點燈：晚上動過葉片，切回白天才不會閃一下
+            dim = scenery.light(self.server.scene, self.stage, self.sun, M, level=level)
+            self.shade = Dimmer(day, dim, level) if day else None
         else:
             look.lights(self.server.scene, self._view())
 
@@ -598,7 +622,7 @@ class App:
 
     def _scenario(self, client, name):
         s = self.cfg.scenarios[name]
-        use, sun, setup = s.scene or self.use, self.cfg.scene.lit(s.light) if s.light else self.sun, s.setup or self.mech.setup_name
+        use, sun, setup = s.scene or self.use, scenery.after(self.cfg.scene, s, self.sun), s.setup or self.mech.setup_name
         if (use, setup) == (self.use, self.mech.setup_name):
             self._relight(sun)
         else:

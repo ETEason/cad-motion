@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.5.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.6.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -99,9 +99,12 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 6. **放進使用情境**（可省略；給人看成品、或要判斷使用時的視線和擺放時才寫）：設定檔加 `[scene]`、`[eyes]`、`[scenarios]`，計算頁用 `SCENE`、`Eye`、`SCENARIOS`。
    - 桌上的東西用 `desk`，掛在牆上、門上或人會走動的用 `room`；家具有 CAD 就寫 `[[scene.models]]`，不要另外寫程式畫。
    - 房間照實際的樣子寫：家具靠哪面牆（`space`）、天花板高（`height`）、有沒有窗、窗在哪（`window`；百葉窗、窗簾這種裝在窗上的，一定要指定位置）、燈在哪（`lamp`）。不知道的先問或標明是估計。
-   - `eyes` 寫使用者真的會待的位置（坐著、躺著、站著）；`scenarios` 只做 2～4 個，每個對應一種實際用法。
-   - 光線分成窗外和室內燈，頁面上各有一個開關（「白天」「室內燈」），`light` 寫一開始的狀態：`day`（白天、燈關著）、`day_on`（白天又開燈）、`on`（晚上開燈）、`off`（晚上關燈）。看螢幕、投影用 `off`：房間只有畫面照出來的光。
-   - 指定了窗戶位置時，白天的房間會跟著窗戶被擋住多少變亮變暗（葉片、窗簾、家具都算）。這是示意，不能用來判斷實際多亮或會不會漏光。
+   - `eyes` 寫使用者真的會待的位置（坐著、躺著、站著）；`poses` 寫主體常停的姿勢。
+   - **`scenarios`（情境）只放使用者自己不容易改變的環境**：白天／夜晚（`sky`）、換地方（`scene`）、現場有沒有某樣東西（`setup` 配 `scene.models` 的 `setups`）。
+     使用者伸手就能做的不要放進去，各有自己的控制：燈用「室內燈」開關、主體用滑桿和 `poses`、視角用 `eyes`。這樣按情境時，使用者調好的燈、姿勢和視角都不會變。
+     `light`、`pose`、`eye`、`values` 也能寫進情境，使用者明確要「一鍵到位」時才用。
+   - 光線分成窗外和室內燈，「室內燈」有開關；窗外用情境換，沒寫白天和夜晚的情境時頁面會多一個「白天」開關。`[scene]` 的 `light` 寫一開始的狀態：`day`（白天、燈關著）、`day_on`（白天又開燈）、`on`（晚上開燈）、`off`（晚上關燈）。看螢幕、投影用 `off`：房間只有畫面照出來的光。
+   - 指定了窗戶位置時，白天的房間會跟著窗戶被擋住多少變亮變暗（葉片、窗簾、家具都算），和透光量成正比，以機構最開的時候為準。這是示意，不能用來判斷實際多亮或會不會漏光。
    - 情境不影響求解、極限和干涉。道具只有 `view` 的物理模式能拖；計算頁的道具只是擺設。沒寫 `collision` 的零件用凸包碰道具，凹處會被填滿。
    - 畫面由看網頁那台電腦的 GPU 即時畫，不用事先算圖；物理用執行工具那台的 CPU。
    - 操作方式會在第一次開網頁時彈出，之後在「外觀 → 操作說明」。按「情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，空白鍵＝升高，Shift＝降低，滾輪＝放大，按「離開」回來。

@@ -41,6 +41,13 @@ def switch(mode, day=None, lamp=None):
     return ("day_on" if lamp else "day") if day else ("on" if lamp else "off")
 
 
+def after(place, scenario, mode):
+    """按了情境之後的光線：sky 只換窗外，light 連室內燈一起換，都沒寫就不變。place＝設定（config.Scene）。"""
+    if scenario.light:
+        return place.lit(scenario.light)
+    return switch(mode, day=scenario.sky == "day") if scenario.sky and place.window else mode
+
+
 # ---- 貼圖 ----
 def _jpeg(a, quality=88):
     b = io.BytesIO()
@@ -563,10 +570,10 @@ def _glow(mode, big, screen):
     return (0.004, 0.0, 0.0) if screen else (0.05, 0.08, 0.0)
 
 
-def light(scene, stage: Stage, mode: str, M: float, screen=False, share=1.0):
+def light(scene, stage: Stage, mode: str, M: float, screen=False, level=1.0):
     """白天：窗外進來的主光＋室內反射光。開燈：頂燈（房間）或檯燈（書桌）。都沒有：只有發光的畫面（screen）照亮四周（screen_light）。
 
-    回傳 dim(透光比例)：白天的反射光跟著窗戶透進來多少變（daylight.py）；主光被擋住多少由影子決定。"""
+    level：白天的反射光有多亮，0～1（daylight.py）。回傳 dim(level)，之後用它改；主光被擋住多少由影子決定。"""
     big, day, on = stage.kind == "room", is_day(mode), lamp_on(mode)
     mid, corners = (stage.lo + stage.hi) / 2, [(x, y) for x in (stage.space[0][0], stage.space[1][0]) for y in (stage.space[0][1], stage.space[1][1])]
     cool = (225, 235, 255) if day or (on and big) else (150, 170, 220)
@@ -593,11 +600,11 @@ def light(scene, stage: Stage, mode: str, M: float, screen=False, share=1.0):
     fill = scene.add_light_directional("/lights/fill", color=cool, intensity=0.0, position=tuple(-stage.back + 0.6 * stage.right + (0, 0, 0.9)))
     rim = scene.add_light_directional("/lights/rim", color=cool, intensity=0.0, position=tuple(stage.back - 0.7 * stage.right + (0, 0, 0.8)))
 
-    def dim(share):
-        k = low + (full - low) * np.sqrt(np.clip(share, 0, 1))      # 開根號：眼睛會適應，光剩四分之一時看起來還有一半亮
+    def dim(level):
+        k = low + (full - low) * level
         scene.configure_environment_map("apartment", environment_intensity=float(k[0]))
         fill.intensity, rim.intensity = float(k[1]), float(k[2])
-    dim(share)
+    dim(level)
     return dim
 
 

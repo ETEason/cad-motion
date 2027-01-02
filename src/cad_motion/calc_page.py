@@ -253,7 +253,7 @@ class Page:
         if self.c.scenarios:
             b = g.add_button_group("情境", list(self.c.scenarios))
             b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
-        self.lights = Lights(self.server, self.events, self.c.place, self.use, self.sun)
+        self.lights = Lights(self.server, self.events, self.c.place, self.c.scenarios, self.use, self.sun)
         self.eyes = Eyes(self.server, [s.name for s in self.c.shapes(self.start, self.c.run(self.start)) if isinstance(s, Eye)] or ["正面"], self.events)
         self.sliders = {}
         groups = {}
@@ -399,23 +399,36 @@ class Page:
         self.lights.show(self.use, self.sun)
         if not self.stage:
             return look.lights(self.server.scene, np.array(self.c.view, float))
-        day, share = None, 1.0
+        day, level = None, 1.0
         if self.stage.opening and scenery.is_day(self.sun):
             if self.day is None:
                 join = lambda Q: (np.concatenate([v for _, v, _ in Q]), np.concatenate([np.asarray(f) + n for (_, _, f), n in zip(Q, np.cumsum([0, *(len(v) for _, v, _ in Q)]))]))
                 self.day = Daylight(self.stage, {n: join(Q) for n, Q in self.cad.items() if Q})
+                self.day.learn(self._tries())
             day = self.day
-            share = day.share(*self.blockers) if self.blockers else 1.0       # 先算好再點燈：晚上動過葉片，切回白天才不會閃一下
-        dim = scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base))), share=share)
-        self.shade = Dimmer(day, dim, share) if day else None
+            level = day.level(day.share(*self.blockers)) if self.blockers else 1.0       # 先算好再點燈：晚上動過葉片，切回白天才不會閃一下
+        dim = scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base))), level=level)
+        self.shade = Dimmer(day, dim, level) if day else None
 
-    def _block(self, parts, shapes):
-        """記下擋住窗戶的東西在哪（Daylight.share 的參數）；白天時房間跟著變亮變暗。"""
+    def _tries(self):
+        """試哪些輸入，找窗戶最開的時候：每個輸入從頭到尾，其他用預設。"""
+        for k, i in self.c.inputs.items():
+            for x in (False, True) if i.switch else np.linspace(i.lo, i.hi, 7):
+                v = self.c.resolve({**self.c.defaults, k: float(x)})
+                try:
+                    r = self.c.run(v)
+                    if not self.c.blocked(r):
+                        yield self._blocking(self.c.shapes(v, r))
+                except CalcError:
+                    continue
+
+    def _blocking(self, shapes):
+        """擋住窗戶的東西在哪（Daylight.share 的參數）。shapes：scene 回傳的。"""
+        use = lambda s: isinstance(s, Part) and self.use_cad.value and s.name in self.cad and not s.why
+        parts, shapes = [s for s in shapes if use(s)], simple([s for s in shapes if not use(s)])
         solid = [s for s in shapes if getattr(s, "opacity", None) is None or s.opacity > 0.5]
         boxes = [(s.at, Rotation.from_quat(np.roll(quat(s.axis, s.deg), -1)).as_matrix(), s.size) for s in solid if isinstance(s, Box)] + [box_between(s.a, s.b, s.width) for s in solid if isinstance(s, Rod)]
-        self.blockers = {s.name: (s.place()[1], quat(s.axis, s.deg)) for s in parts}, boxes, [s.corners for s in solid if isinstance(s, Sheet) and not s.image]
-        if self.shade:
-            self.shade.want(*self.blockers)
+        return {s.name: (s.place()[1], quat(s.axis, s.deg)) for s in parts}, boxes, [s.corners for s in solid if isinstance(s, Sheet) and not s.image]
 
     def _eye(self, name):
         """(眼睛, 看哪裡, 視角)；離開是 None。"""
@@ -533,7 +546,7 @@ class Page:
 
     def _scenario(self, client, name):
         s = self.c.scenarios[name]
-        use, sun = s.scene or self.use, self.c.place.lit(s.light) if s.light else self.sun
+        use, sun = s.scene or self.use, scenery.after(self.c.place, s, self.sun)
         if use == self.use:
             self._relight(sun)
         else:
@@ -709,9 +722,10 @@ class Page:
         self._follow()
         shapes = [s for s in shapes if not isinstance(s, Eye)]
         with self.server.atomic():
-            plain = self._place(shapes)
-            self._block([s for s in shapes if isinstance(s, Part) and s.name in self.frames and self.frames[s.name].visible], plain)
-            shapes = [s for s in plain if not self._near_eye(s)]
+            self.blockers = self._blocking(shapes)
+            if self.shade:
+                self.shade.want(*self.blockers)
+            shapes = [s for s in self._place(shapes) if not self._near_eye(s)]
             self._images(shapes)
             nodes = [draw(self.server.scene, f"/calc/{n}", s, self.unit) for n, s in enumerate(s for s in shapes if not (isinstance(s, Sheet) and s.image))]
             for old in self.nodes[len(nodes):]:

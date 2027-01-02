@@ -235,9 +235,11 @@ def test_parts_without_cad_also_block_the_window():
     for deg in (0, 90):
         mech = Mechanism(cfg)
         mech.goto(a=deg)
-        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], solid=[], phys=Physics(mech), stage=_window_room(), sun="day", days={})
+        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], solid=[], phys=Physics(mech), stage=_window_room(), sun="day", days={}, tried={})
+        app._tries, app._blockers = lambda: App._tries(app), lambda *a: App._blockers(app, *a)
         day = App._day(app)
         got.append(day.share(App._blockers(app, day)))
+        assert day.best == pytest.approx(got[0], abs=0.03)                          # 不管現在在哪，都找得到最開的時候（粗略的射線）
         app.sun = "off"
         assert App._day(app) is None                                                # 晚上不用算
     assert got[0] > 0.6 and got[1] < 0.15, got
@@ -264,7 +266,7 @@ def test_dimmer_works_in_the_background():
     from cad_motion.daylight import Dimmer
 
     got, D = [], None
-    D = Dimmer(SimpleNamespace(share=lambda x: x), got.append, 1.0)
+    D = Dimmer(SimpleNamespace(share=lambda x: x, level=lambda x: x), got.append, 1.0)
     D.want(0.9)
     D.want(0.25)                                                                    # 還沒輪到的舊姿勢不算
     D.tick()
@@ -281,9 +283,9 @@ def test_dimmer_works_in_the_background():
 
 
 def _first_light(monkeypatch):
-    """記下每次點燈那一刻用的透光比例。"""
+    """記下每次點燈那一刻用的亮度。"""
     used, real = [], scenery.light
-    monkeypatch.setattr(scenery, "light", lambda *a, **k: (used.append(k.get("share", 1.0)), real(*a, **k))[1])
+    monkeypatch.setattr(scenery, "light", lambda *a, **k: (used.append(k.get("level", 1.0)), real(*a, **k))[1])
     return used
 
 
@@ -339,5 +341,47 @@ def scene(p, r): return [Box((700, 4, 1200), (0, 20, p.z))]
         page.tick()
         page.handle("light", ("day", True))
         assert used[-1] < 0.05, used
+    finally:
+        server.stop()
+
+
+def test_brightness_is_proportional_to_the_light():
+    """只開一條縫，房間只亮一點點；沒東西擋時全亮；最開時也只透一點光的，仍然成正比。"""
+    from cad_motion.daylight import Daylight
+
+    d = Daylight(_window_room(), {})
+    assert d.level(1.0) == 1 and d.level(0.027) == pytest.approx(0.027)              # 還沒 learn：當作能全開
+    d.best = 0.113                                                                  # 百葉窗量到的
+    assert d.level(0.113) == pytest.approx(0.113 ** 0.5)
+    assert d.level(0.113 * 0.027) / d.level(0.113) == pytest.approx(0.027) and d.level(0) == 0
+    d.learn([])
+    assert d.best == 1
+
+
+def test_scenarios_can_change_only_the_sky():
+    from cad_motion.config import Scenario
+
+    room, go = Scene(use="room"), scenery.after
+    for now, day, night in (("day", "day", "off"), ("day_on", "day_on", "on"), ("on", "day_on", "on"), ("off", "day", "off")):
+        assert go(room, Scenario(sky="day"), now) == day and go(room, Scenario(sky="night"), now) == night
+        assert go(room, Scenario(), now) == now and go(room, Scenario(light="off"), now) == "off"
+    assert go(Scene(use="room", window=False), Scenario(sky="day"), "off") == "off"     # 沒有窗戶：沒有差別
+    with pytest.raises(ConfigError, match="只能寫一個"):
+        parse({"schema": 1, "name": "t", "parts": {"base": {"fixed": True}}, "joints": {}, "scenarios": {"a": {"sky": "day", "light": "on"}}})
+
+
+@pytest.mark.parametrize("scenarios, shown", [
+    ({}, True), ({"夜晚": {"sky": "night"}}, True), ({"白天": {"sky": "day"}, "夜晚": {"sky": "night"}}, False), ({"白天": {"light": "day"}, "睡覺": {"light": "off"}}, False)])
+def test_day_switch_only_when_scenarios_cannot_do_it(scenarios, shown):
+    from cad_motion.viewer import App, start_server
+
+    server = start_server(_free_port(), "t", [])
+    try:
+        app = App(parse(FLAP | {"scenarios": scenarios}), server)
+        assert bool(app.lights.day) == shown
+        app.handle("light", ("lamp", True))
+        for k, s in scenarios.items():                                              # 只換窗外的情境不動燈
+            app.handle("scenario", (None, k))
+            assert app.lights.lamp.value == scenery.lamp_on(app.sun) and ("light" in s or scenery.lamp_on(app.sun))
     finally:
         server.stop()

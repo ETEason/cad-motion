@@ -89,14 +89,10 @@ use = "desk"
 [eyes."坐姿"]                               # 第一人稱
 at = [50, -560, 330]
 look = [50, 0, 0]
-[scenarios."白天"]
-scene = "desk"
-light = "day"
-eye = ""                                      # 離開第一人稱
-[scenarios."夜燈"]
-scene = "desk"
-light = "on"                                  # 開燈
-eye = "坐姿"
+[scenarios."白天"]                            # 情境：使用者自己改不了的環境；燈、姿勢、視角各有自己的開關和按鈕
+sky = "day"
+[scenarios."夜晚"]
+sky = "night"
 
 # ---- 量測值 ----
 [measures.x]

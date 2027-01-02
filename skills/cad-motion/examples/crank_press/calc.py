@@ -6,7 +6,7 @@ from cad_motion.calc import Cad, Eye, Input, Output, Part, Plot, Rod, Scenario, 
 TITLE = "曲柄滑塊"
 VIEW = (0.4, -1, 0.5)
 SCENE = Scene(use="desk")                              # 放在書桌上看；畫面上可以換
-SCENARIOS = {"慢速": Scenario({"rpm": 20}, light="day"), "夜燈": Scenario(light="on", eye="坐姿")}
+SCENARIOS = {"白天": Scenario(sky="day"), "夜晚": Scenario(sky="night")}
 R0, L0 = 25.0, 90.0                                    # crank_press.step 是用這組尺寸建的
 
 INPUTS = {
