@@ -96,9 +96,9 @@ class Daylight:
 
 
 class Dimmer:
-    """在背景算透光、調房間亮度：大的組合件一次要 70 ms，放在主迴圈裡動作會停頓。"""
+    """level：現在的透光比例。在背景算透光、調房間亮度：大的組合件一次要 70 ms，放在主迴圈裡動作會停頓。"""
 
-    def __init__(self, day: Daylight, dim, level=1.0):
+    def __init__(self, day: Daylight, dim, level):
         self.day, self.dim = day, dim
         self.pool, self.job, self.next = ThreadPoolExecutor(1), None, None
         self.level, self.began = level, -np.inf         # 目前畫面上的透光比例；上次開始算的時間

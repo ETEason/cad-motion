@@ -200,8 +200,7 @@ class App:
         self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
         self.use, self.sun = cfg.scene.use, cfg.scene.lit()       # 情境、光線
         self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
-        self.dim, self.shades, self.shade = None, {}, None        # 調白天的亮度；組態 → 擋窗戶的零件；目前用的（Dimmer）
-        self.level = 1.0                              # 上次算出來的透光比例
+        self.days, self.shade = {}, None              # 組態 → 算窗戶透光的模型（Daylight）；白天在背景調亮度的（Dimmer）
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
@@ -265,10 +264,10 @@ class App:
         """pose：換情境時留在原來的姿勢。"""
         self.mech = Mechanism(self.cfg, setup)
         self.exact = Mechanism(self.cfg, setup)        # 物理模式比對用
-        self.stage, solid = self._stage()
+        self.stage, self.solid = self._stage()
         if pose:
             self.mech.pose = pose
-        self.phys = Physics(self.mech, self.pieces, self.stage, solid)
+        self.phys = Physics(self.mech, self.pieces, self.stage, self.solid)
         name = self.mech.setup_name
         if name not in self.travels:
             self.travels[name] = Travel(self.cfg, setup)
@@ -281,12 +280,11 @@ class App:
         self.pert = self.scene.perturbation = Drag(self.server, self.phys.model)
         self.scene._register_perturbation_handlers()
         self._add_cad()
-        self._add_stage(solid)
+        self._add_stage(self.solid)
         self._shapes()
         self._background()
         self._sync_all()
         self._camera()
-        self._shade(solid)
         self.limits.content = "\n".join(f"- {t}" for t in self.mech.limit_table())
         self.status, self.dirty, self.seen = "", True, None
 
@@ -357,13 +355,12 @@ class App:
                 V, F, N, _ = look.join([look.shade(q.v, q.f) for q in P])
                 look.add_mesh(self.server.scene, f"/scenery/家具/{i}", V * M, F, N, _rgb(s.color), finish=s.look, mm=V)
 
-    def _shade(self, solid):
-        """指定了窗戶的房間，白天：準備好算窗戶透光多少（daylight.py）。同一個組態只做一次。"""
-        self.shade = None
+    def _day(self):
+        """指定了窗戶的房間，白天：算窗戶透光多少用的模型（daylight.py）。同一個組態只做一次。不用算時是 None。"""
         if not (self.stage and self.stage.opening and scenery.is_day(self.sun)):
-            return
+            return None
         name = self.mech.setup_name
-        if name not in self.shades:
+        if name not in self.days:
             join = lambda Q, o: (np.concatenate([q.v for q in Q]) - o, np.concatenate([q.f + n for q, n in zip(Q, np.cumsum([0, *(len(q.v) for q in Q)]))]))
             meshes = {part: join(Q, self.phys._origin[part]) for part in self.mech.parts if (Q := [q for q in self.pieces if q.part == part])}
             for part in self.mech.parts:               # 沒有 CAD 的零件用簡化外形
@@ -372,17 +369,16 @@ class App:
                     a = t.vertices @ _frame(v.axis).as_matrix().T + np.array(v.at) - self.phys._origin[part], t.faces
                     w = meshes.get(part)
                     meshes[part] = a if w is None else (np.concatenate([w[0], a[0]]), np.concatenate([w[1], a[1] + len(w[0])]))
-            if solid:
-                meshes["家具"] = join(solid, 0)
-            self.shades[name] = Daylight(self.stage, meshes)
-        self.shade = Dimmer(self.shades[name], self.dim, self.level)
+            if self.solid:
+                meshes["家具"] = join(self.solid, 0)
+            self.days[name] = Daylight(self.stage, meshes)
+        return self.days[name]
 
-    def _daylight(self):
-        """葉片、窗簾動了：房間跟著變亮變暗。"""
-        if self.shade:
-            m, d = self.phys.model, self.phys.data
-            at = {n: (d.xpos[b] / M, d.xquat[b].copy()) for n in self.shade.day.names if n in self.mech.parts for b in [m.body(n).id]}
-            self.shade.want({"家具": ((0, 0, 0), (1, 0, 0, 0)), **at})
+    def _blockers(self, day):
+        """會擋住窗戶的東西現在在哪（Daylight.share 的參數）。"""
+        m, d = self.phys.model, self.phys.data
+        at = {n: (d.xpos[b] / M, d.xquat[b].copy()) for n in day.names if n in self.mech.parts for b in [m.body(n).id]}
+        return {"家具": ((0, 0, 0), (1, 0, 0, 0)), **at}
 
     def _view(self):
         """從哪個方向看。"""
@@ -394,10 +390,13 @@ class App:
     def _lights(self):
         if self.shade:
             self.shade.close()
-            self.level, self.shade = self.shade.level, None
+            self.shade = None
         self.lights.show(self.use, self.sun)
         if self.stage:
-            self.dim = scenery.light(self.server.scene, self.stage, self.sun, M, share=self.level if self.stage.opening else 1.0)
+            day = self._day()
+            share = day.share(self._blockers(day)) if day else 1.0        # 先算好再點燈：晚上動過葉片，切回白天才不會閃一下
+            dim = scenery.light(self.server.scene, self.stage, self.sun, M, share=share)
+            self.shade = Dimmer(day, dim, share) if day else None
         else:
             look.lights(self.server.scene, self._view())
 
@@ -587,12 +586,10 @@ class App:
         self.sun = sun
         if not self.stage:
             return self._lights()
-        self.stage, solid = self._stage()
+        self.stage, self.solid = self._stage()
         with self.server.atomic():
             scenery.relight(self.server.scene, self.drawn, self.stage, M)
             self._lights()
-        self._shade(solid)
-        self.dirty = True                              # 重算透光
 
     def _restage(self):
         """換情境：機構留在原來的姿勢。"""
@@ -730,7 +727,8 @@ class App:
                             e.visible = b == sel or not self.stage
             self.lit = sel
             self.dirty = False
-            self._daylight()
+            if self.shade:
+                self.shade.want(self._blockers(self.shade.day))
         if self.shade:
             self.shade.tick()
 

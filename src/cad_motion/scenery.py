@@ -597,7 +597,7 @@ def light(scene, stage: Stage, mode: str, M: float, screen=False, share=1.0):
         k = low + (full - low) * np.sqrt(np.clip(share, 0, 1))      # 開根號：眼睛會適應，光剩四分之一時看起來還有一半亮
         scene.configure_environment_map("apartment", environment_intensity=float(k[0]))
         fill.intensity, rim.intensity = float(k[1]), float(k[2])
-    dim(share)                                         # 還沒重算之前，先用上次的透光比例，才不會閃一下
+    dim(share)
     return dim
 
 

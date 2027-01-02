@@ -229,17 +229,14 @@ def test_parts_without_cad_also_block_the_window():
                  "joints": {"a": {"type": "revolute", "parent": "base", "child": "flap", "at": [0, 0, -60], "axis": [-1, 0, 0], "range": [0, 90], "stops": ["開", "關"]}},
                  "drives": {"a": {"joint": "a"}}})
     got = []
-    for deg in (0, 90):                                                             # 在背景算，等它算完
+    for deg in (0, 90):
         mech = Mechanism(cfg)
         mech.goto(a=deg)
-        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], phys=Physics(mech), stage=_window_room(), sun="day", shades={}, shade=None, level=1.0, dim=got.append)
-        App._shade(app, [])
-        App._daylight(app)
-        app.shade.level = 2.0                                                       # 一定會回報
-        app.shade.tick()
-        app.shade.job.result()
-        app.shade.tick()
-        app.shade.close()
+        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], solid=[], phys=Physics(mech), stage=_window_room(), sun="day", days={})
+        day = App._day(app)
+        got.append(day.share(App._blockers(app, day)))
+        app.sun = "off"
+        assert App._day(app) is None                                                # 晚上不用算
     assert got[0] > 0.6 and got[1] < 0.15, got
 
 
@@ -256,3 +253,25 @@ def test_relight_redraws_everything_that_changes_with_the_light(kind):
         changed = {n for n in day.keys() | other.keys() if day.get(n) != other.get(n)}
         assert changed and changed <= set(scenery.LIT)
     assert not any(day[n][2] for n in scenery.LIT if n in day)                        # 都不是可以拖的道具
+
+
+def test_dimmer_works_in_the_background():
+    from types import SimpleNamespace
+
+    from cad_motion.daylight import Dimmer
+
+    got, D = [], None
+    D = Dimmer(SimpleNamespace(share=lambda x: x), got.append, 1.0)
+    D.want(0.9)
+    D.want(0.25)                                                                    # 還沒輪到的舊姿勢不算
+    D.tick()
+    D.job.result()
+    D.tick()
+    assert got == [0.25] and D.level == 0.25 and D.job is None
+    D.began = -np.inf
+    D.want(0.2501)                                                                  # 看不出差別的不用送
+    D.tick()
+    D.job.result()
+    D.tick()
+    D.close()
+    assert got == [0.25]
