@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.6.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.7.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -23,14 +23,15 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 | 需求 | 用什麼 |
 |---|---|
 | 樹狀關節（門、抽屜、機械手臂、齒比），只要在 Viewer 拉滑桿看姿勢 | cad skill 內建的關節（它的 kinematics.md） |
-| 只檢查一個固定姿勢的干涉或尺寸 | cad skill 的檢查（它的 inspection-and-validation.md） |
+| 樹狀關節各自能轉到哪裡才碰到 | cad skill 的 `cad model ranges`（text-to-cad 0.11；不掃封閉迴路的關節） |
+| 只檢查一個或幾個固定姿勢的干涉或尺寸 | cad skill 的檢查（它的 inspection-and-validation.md） |
 | 從一句話快速做出能玩的 3D 物件、粗略看會不會動或彎 | [Claude 3D Builds](https://claude.com/blog/claude-3d-builds)（在 Claude App 裡，由使用者開） |
 | **封閉迴路**：動一個零件，其他零件的位置要解方程式 | `mechanism.toml` |
 | **整段動作**的干涉、最小間隙、從幾度開始撞 | `mechanism.toml`＋`clearance` |
 | 重力、摩擦、止擋、用滑鼠拖拉 | `mechanism.toml`＋`view` 的物理模式 |
 | 調尺寸或位置，馬上看公式結果、合格範圍、圖表 | `calc.py` |
 
-不做：應力和變形、磁鐵、流體、軟材質、電子。
+不做：應力和變形、磁鐵、流體、軟材質、電子。零件撐不撐得住，有裝 text-to-cad 的 `fea` skill 就用它（只算靜態負載）。
 
 ## 整套流程
 
@@ -188,6 +189,7 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 鋁管太重 | CAD 畫成實心；在 `[[materials]]` 用 `kg_each` 寫實際重量 |
 | 「物理模擬不穩定，已停止」 | 很輕的零件設了很大的阻尼；改設在減速後的輸出端，或設小一點 |
 | 百葉窗、窗簾關了房間還是亮 | 沒有指定窗戶位置：寫 `window = { at, size }`；或室內燈開著（`day_on`、`on`）：關掉「室內燈」 |
+| 開燈時表面有細點或淡條紋 | 顯示套件的影子精度限制，設定調不了；不是模型的問題。關掉「室內燈」就沒有 |
 | 情境畫面不順 | 看網頁的電腦沒開硬體加速，或顯示晶片太舊；情境選「無」就不畫影子和背景 |
 | port 被占用 | 換 `--port`；不要停掉不是自己啟動的服務 |
 | 遠端看不到網頁 | 服務只綁 127.0.0.1；用 VS Code 的 port forwarding 或 `ssh -L` |

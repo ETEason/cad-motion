@@ -1,6 +1,6 @@
 # cad-motion
 
-機構模擬與計算工具，搭配 [text-to-cad](https://github.com/earthtojake/text-to-cad)使用。每個 CAD 專案寫一份設定檔，就能：
+機構模擬與計算工具，搭配 [text-to-cad](https://github.com/earthtojake/text-to-cad) 使用。每個 CAD 專案寫一份設定檔，就能：
 
 - 用**精確求解器**算封閉連桿的位置和角度（四連桿、曲柄滑塊、X 連桿……）；
 - 每個做動都有**物理極限**（止擋、行程、零件相碰），走到就停並說明原因；極限可以用 CAD 實體找出來、核對；
@@ -13,7 +13,7 @@
 - **使用情境**：把模型放進書桌或房間（影子、窗光、木紋、可以拖的道具），情境一鍵換白天或夜晚、「室內燈」有開關、窗戶被遮住時房間會變暗；背景由程式產生，不用下載素材。
 - **第一人稱視角**：從使用者的眼睛看出去，拖曳轉頭、W A S D 走動、空白鍵升高、Shift 降低、滾輪放大。
 
-不做：應力、磁鐵、流體、軟材質、電子。
+不做：應力、磁鐵、流體、軟材質、電子。應力可以用 text-to-cad 的 `fea` skill。
 
 ## 安裝
 
@@ -31,7 +31,7 @@
 **直接用指令**，不用先安裝：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.6.zip" cad-motion --help
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.7.zip" cad-motion --help
 ```
 
 **下載原始碼**：
@@ -71,7 +71,7 @@ uv run --extra cad cad-motion calc      calc.py                   # 滑桿計算
 
 - 位置、角度、干涉以精確求解器和 CAD 實體為準。MuJoCo 的迴路是軟約束，摩擦多半是假設值，只能看動態。
 - 間隙是 CAD 的理想尺寸，不含列印誤差、孔的鬆動和變形。
-- 使用情境只影響顯示和物理模式的道具，不影響求解、極限和干涉。
+- 使用情境只影響顯示和物理模式的道具，不影響求解、極限和干涉。光線和亮度是示意，不能用來判斷實際多亮或會不會漏光。
 - 只檢查會相對移動的零件，以及設定檔寫的動作順序。
 - STL 沒有曲面，體積和間隙只用網格算。
 
