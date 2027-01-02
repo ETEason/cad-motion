@@ -218,16 +218,19 @@ def test_daylight_through_slats():
     assert d.share({}, shut) == 0
 
 
+FLAP = {"schema": 1, "name": "t", "scene": {"use": "room", "floor": -900, "window": {"at": [0, 45, 500], "size": [600, 1100]}},
+        "parts": {"base": {"fixed": True}, "flap": {"mass": {"kg": 1, "basis": "assumed"}, "com": [0, -575, -60], "visual": [{"box": [700, 1150, 4], "at": [0, -575, -60]}]}},
+        "joints": {"a": {"type": "revolute", "parent": "base", "child": "flap", "at": [0, 0, -60], "axis": [-1, 0, 0], "range": [0, 90], "stops": ["開", "關"]}},
+        "drives": {"a": {"joint": "a"}}}
+
+
 def test_parts_without_cad_also_block_the_window():
     """互動頁：葉片只有簡化外形，轉 90° 蓋住窗戶時，透光要跟著變少。"""
     from types import SimpleNamespace
 
     from cad_motion.viewer import App
 
-    cfg = parse({"schema": 1, "name": "t", "scene": {"use": "room", "floor": -900, "window": {"at": [0, 45, 500], "size": [600, 1100]}},
-                 "parts": {"base": {"fixed": True}, "flap": {"mass": {"kg": 1, "basis": "assumed"}, "com": [0, -575, -60], "visual": [{"box": [700, 1150, 4], "at": [0, -575, -60]}]}},
-                 "joints": {"a": {"type": "revolute", "parent": "base", "child": "flap", "at": [0, 0, -60], "axis": [-1, 0, 0], "range": [0, 90], "stops": ["開", "關"]}},
-                 "drives": {"a": {"joint": "a"}}})
+    cfg = parse(FLAP)
     got = []
     for deg in (0, 90):
         mech = Mechanism(cfg)
@@ -275,3 +278,66 @@ def test_dimmer_works_in_the_background():
     D.tick()
     D.close()
     assert got == [0.25]
+
+
+def _first_light(monkeypatch):
+    """記下每次點燈那一刻用的透光比例。"""
+    used, real = [], scenery.light
+    monkeypatch.setattr(scenery, "light", lambda *a, **k: (used.append(k.get("share", 1.0)), real(*a, **k))[1])
+    return used
+
+
+def _free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_day_starts_with_the_light_of_the_current_pose(monkeypatch):
+    """白天全開 → 晚上 → 關葉片 → 白天：一點燈就要是暗的，不能先用全開時的亮度。"""
+    from cad_motion.viewer import App, start_server
+
+    cfg, used = parse(FLAP), _first_light(monkeypatch)
+    server = start_server(_free_port(), "t", [])
+    try:
+        app = App(cfg, server)
+        app.render()
+        app.handle("light", ("day", False))
+        app.mech.goto(a=90)
+        app.phys.reset(app.mech.pose)
+        app.dirty = True
+        app.render()
+        app.handle("light", ("day", True))
+        assert used[0] > 0.6 and used[-1] < 0.15, used
+    finally:
+        server.stop()
+
+
+def test_calc_page_day_starts_with_the_light_of_the_current_shapes(monkeypatch, tmp_path):
+    from cad_motion.calc import load_calc
+    from cad_motion.calc_page import Page
+    from cad_motion.viewer import start_server
+
+    (tmp_path / "calc.py").write_text("""
+from cad_motion.calc import Box, Input, Output, Scene
+TITLE = "t"
+INPUTS = {"z": Input("高", 2000, 0, 3000, "mm")}
+OUTPUTS = {"h": Output("高", "mm")}
+SCENE = Scene(use="room", floor=-900, window=dict(at=(0, 45, 500), size=(600, 1100)))
+def compute(p): return {"h": p.z}
+def scene(p, r): return [Box((700, 4, 1200), (0, 20, p.z))]
+""", encoding="utf-8")
+    used = _first_light(monkeypatch)
+    server = start_server(_free_port(), "t", [])
+    try:
+        page = Page(load_calc(tmp_path / "calc.py"), server)
+        page.tick()
+        page.handle("light", ("day", False))
+        page.sliders["z"].value = 500.0
+        page.tick()
+        page.handle("light", ("day", True))
+        assert used[-1] < 0.05, used
+    finally:
+        server.stop()
