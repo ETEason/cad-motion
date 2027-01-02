@@ -17,12 +17,14 @@ import time
 import mjviser.scene
 import mujoco
 import numpy as np
+import trimesh
 import viser
 from mjviser import ViserMujocoScene
 from mjviser.interaction import _RESUME_SECONDS, Perturbation
 
 from . import look, scenery, webpage
 from .config import Config, ConfigError
+from .daylight import FADE, Daylight
 from .geometry import color, finish, load_pieces, scene_pieces
 from .interference import Route
 from .physics import COLLIDE, SCENERY, STAND_IN, TIMESTEP, VISUAL, Physics, _frame
@@ -158,8 +160,11 @@ def place_gui(server, events, place):
     g = server.gui
     b = g.add_button_group("場景", list(scenery.PLACES), hint="只影響顯示")
     b.on_click(lambda e: events.put(("scene", scenery.PLACES[e.target.value])))
-    b = g.add_button_group("光線", [k for k, v in scenery.LIGHTS.items() if place.window or v != "day"])
-    b.on_click(lambda e: events.put(("light", scenery.LIGHTS[e.target.value])))
+    if place.window:
+        b = g.add_button_group("窗外", list(scenery.SKY))
+        b.on_click(lambda e: events.put(("sky", scenery.SKY[e.target.value])))
+    b = g.add_button_group("室內燈", list(scenery.LAMP))
+    b.on_click(lambda e: events.put(("lamp", scenery.LAMP[e.target.value])))
 
 
 class App:
@@ -179,6 +184,8 @@ class App:
         self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
         self.use, self.sun = cfg.scene.use, cfg.scene.lit()       # 情境、光線
         self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
+        self.dim, self.shades, self.shade = None, {}, None        # 調白天的亮度；組態 → 擋窗戶的零件；目前用的
+        self.share, self.stale, self.checked = 1.0, False, 0.0    # 窗戶透光的比例；姿勢變了還沒重算；上次算的時間
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
@@ -262,6 +269,7 @@ class App:
         self._background()
         self._sync_all()
         self._camera()
+        self._shade(solid)
         self.limits.content = "\n".join(f"- {t}" for t in self.mech.limit_table())
         self.status, self.dirty, self.seen = "", True, None
 
@@ -332,6 +340,38 @@ class App:
                 V, F, N, _ = look.join([look.shade(q.v, q.f) for q in P])
                 look.add_mesh(self.server.scene, f"/scenery/家具/{i}", V * M, F, N, _rgb(s.color), finish=s.look, mm=V)
 
+    def _shade(self, solid):
+        """指定了窗戶的房間，白天：準備好算窗戶透光多少（daylight.py）。同一個組態只做一次。"""
+        self.shade = None
+        if not (self.stage and self.stage.opening and scenery.is_day(self.sun)):
+            return
+        name = self.mech.setup_name
+        if name not in self.shades:
+            join = lambda Q, o: (np.concatenate([q.v for q in Q]) - o, np.concatenate([q.f + n for q, n in zip(Q, np.cumsum([0, *(len(q.v) for q in Q)]))]))
+            meshes = {part: join(Q, self.phys._origin[part]) for part in self.mech.parts if (Q := [q for q in self.pieces if q.part == part])}
+            for part in self.mech.parts:               # 沒有 CAD 的零件用簡化外形
+                for v in self.cfg.parts[part].visual if part not in meshes else ():
+                    t = trimesh.creation.box(v.box) if v.box else trimesh.creation.cylinder(v.cylinder[0], v.cylinder[1])
+                    a = t.vertices @ _frame(v.axis).as_matrix().T + np.array(v.at) - self.phys._origin[part], t.faces
+                    w = meshes.get(part)
+                    meshes[part] = a if w is None else (np.concatenate([w[0], a[0]]), np.concatenate([w[1], a[1] + len(w[0])]))
+            if solid:
+                meshes["家具"] = join(solid, 0)
+            self.shades[name] = Daylight(self.stage, meshes)
+        self.shade, self.stale, self.checked = self.shades[name], True, 0.0
+
+    def _daylight(self):
+        """葉片、窗簾動了：房間跟著變亮變暗。"""
+        if not (self.shade and self.stale) or time.perf_counter() - self.checked < FADE:
+            return
+        m, d = self.phys.model, self.phys.data
+        at = {n: (d.xpos[b] / M, d.xquat[b]) for n in self.shade.names if n in self.mech.parts for b in [m.body(n).id]}
+        share = self.shade.share({"家具": ((0, 0, 0), (1, 0, 0, 0)), **at})
+        self.stale, self.checked = False, time.perf_counter()
+        if abs(np.sqrt(share) - np.sqrt(self.share)) > 0.01:
+            self.share = share
+            self.dim(share)
+
     def _view(self):
         """從哪個方向看。"""
         if self.cfg.view.from_:
@@ -341,7 +381,7 @@ class App:
 
     def _lights(self):
         if self.stage:
-            scenery.light(self.server.scene, self.stage, self.sun, M)
+            self.dim, self.share = scenery.light(self.server.scene, self.stage, self.sun, M), 1.0
         else:
             look.lights(self.server.scene, self._view())
 
@@ -481,9 +521,9 @@ class App:
             return                                     # 同上，程式自己改了勾選
         if kind == "eye":
             return self.eyes.go(arg[0], self._eye(arg[1]), M)
-        if kind == "light":
-            self.sun = arg
-            return self._restage() if self.stage else None
+        if kind in ("sky", "lamp"):
+            was, self.sun = self.sun, scenery.switch(self.sun, **{"day" if kind == "sky" else "lamp": arg})
+            return self._restage() if self.stage and self.sun != was else None
         if kind == "scene":
             if arg != self.use:
                 self.use = arg
@@ -658,7 +698,8 @@ class App:
                             look.mark(e, c, b == sel)
                             e.visible = b == sel or not self.stage
             self.lit = sel
-            self.dirty = False
+            self.dirty, self.stale = False, True
+        self._daylight()
 
     def report(self):
         unit = {"angle": "°", "point": " mm"}

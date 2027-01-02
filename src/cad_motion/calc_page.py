@@ -14,6 +14,7 @@ from viser import uplot
 from . import look, scenery, webpage
 from .calc import Ball, Box, Calc, CalcError, Eye, Label, Line, Part, Plot, Rod, Sheet, simple
 from .config import ConfigError
+from .daylight import Daylight, box_between
 from .viewer import BACKGROUNDS, HOST, TYPING, Eyes, _rgb, place_gui, start_server
 
 SWEEP_BUDGET = 0.012                      # 每輪最多花幾秒算圖表，滑桿才不會卡
@@ -220,6 +221,7 @@ class Page:
         self.by_label = {i.label if [j.label for j in c.inputs.values()].count(i.label) == 1 else f"{i.label}（{k}）": k for k, i in c.inputs.items() if not i.switch}
         self.nodes, self.seen, self.note = [], None, ""
         self.use, self.sun, self.stage = c.place.use, c.place.lit(), None      # 情境、光線、目前的擺設
+        self.dim, self.shade, self.share = None, None, 1.0        # 調白天的亮度；算窗戶透光的模型；目前透光的比例
         self.here = {}
         self.images, self.glows, self.inside = {}, {}, {}        # 貼圖的平面；它們發的光；在第一人稱裡的瀏覽器 → 哪個眼睛
         self.good, self.stop = dict(self.start), ""       # 上一組實體做得到的輸入；停在極限的原因
@@ -375,9 +377,23 @@ class Page:
 
     def _light(self):
         if self.stage:
-            scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base))))
+            self.dim, self.share = scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base)))), 1.0
         else:
             look.lights(self.server.scene, np.array(self.c.view, float))
+
+    def _daylight(self, parts, shapes):
+        """指定了窗戶的房間，白天：擋住窗戶的東西動了，房間跟著變亮變暗（daylight.py）。"""
+        if not (self.stage and self.stage.opening and scenery.is_day(self.sun)):
+            return
+        if self.shade is None:
+            join = lambda Q: (np.concatenate([v for _, v, _ in Q]), np.concatenate([np.asarray(f) + n for (_, _, f), n in zip(Q, np.cumsum([0, *(len(v) for _, v, _ in Q)]))]))
+            self.shade = Daylight(self.stage, {n: join(Q) for n, Q in self.cad.items() if Q})
+        solid = [s for s in shapes if getattr(s, "opacity", None) is None or s.opacity > 0.5]
+        boxes = [(s.at, Rotation.from_quat(np.roll(quat(s.axis, s.deg), -1)).as_matrix(), s.size) for s in solid if isinstance(s, Box)] + [box_between(s.a, s.b, s.width) for s in solid if isinstance(s, Rod)]
+        share = self.shade.share({s.name: (s.place()[1], quat(s.axis, s.deg)) for s in parts}, boxes, [s.corners for s in solid if isinstance(s, Sheet) and not s.image])
+        if abs(np.sqrt(share) - np.sqrt(self.share)) > 0.01:
+            self.share = share
+            self.dim(share)
 
     def _eye(self, name):
         """(眼睛, 看哪裡, 視角)；離開是 None。"""
@@ -473,9 +489,10 @@ class Page:
             elif kind == "scene" and arg != self.use:
                 self.use = arg
                 self._restage()
-            elif kind == "light" and arg != self.sun:
-                self.sun = arg
-                self._restage()
+            elif kind in ("sky", "lamp"):
+                was, self.sun = self.sun, scenery.switch(self.sun, **{"day" if kind == "sky" else "lamp": arg})
+                if self.sun != was:
+                    self._restage()
             elif kind == "eye":
                 self._enter(*arg)
             elif kind == "scenario":
@@ -668,7 +685,9 @@ class Page:
         self._follow()
         shapes = [s for s in shapes if not isinstance(s, Eye)]
         with self.server.atomic():
-            shapes = [s for s in self._place(shapes) if not self._near_eye(s)]
+            plain = self._place(shapes)
+            self._daylight([s for s in shapes if isinstance(s, Part) and s.name in self.frames and self.frames[s.name].visible], plain)
+            shapes = [s for s in plain if not self._near_eye(s)]
             self._images(shapes)
             nodes = [draw(self.server.scene, f"/calc/{n}", s, self.unit) for n, s in enumerate(s for s in shapes if not (isinstance(s, Sheet) and s.image))]
             for old in self.nodes[len(nodes):]:

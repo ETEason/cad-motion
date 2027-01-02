@@ -312,7 +312,7 @@ class SceneModel(Source):
     setups: list[str] = []                     # 只在這些組態出現；省略＝都在
 
 
-Light = Literal["day", "on", "off", "night"]
+Light = Literal["day", "day_on", "on", "off", "night"]
 
 
 class Window(_Strict):
@@ -350,9 +350,9 @@ class Scene(_Strict):
         return self
 
     def lit(self, light=None) -> str:
-        """day、on、off 其中一個。night 是舊寫法，等於 on；沒有窗戶時白天就是開燈。"""
+        """day、day_on、on、off 其中一個。night 是舊寫法，等於 on；沒有窗戶時白天就是開燈。"""
         v = light or self.light
-        return "on" if v == "night" or (v == "day" and not self.window) else v
+        return "on" if v == "night" or (v.startswith("day") and not self.window) else v
 
 
 class Eye(_Strict):

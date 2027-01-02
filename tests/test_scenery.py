@@ -89,6 +89,7 @@ def test_room_without_window_keeps_height_and_lamp():
 def test_light_names():
     room = lambda **k: Scene(use="room", **k)
     assert [room().lit(v) for v in ("day", "night", "on", "off")] == ["day", "on", "on", "off"]
+    assert room().lit("day_on") == "day_on" and room(window=False).lit("day_on") == "on"
     assert room().lit() == "day" and room(window=False).lit() == "on" and room(window=False, light="off").lit() == "off"
 
 
@@ -167,3 +168,71 @@ def test_sunlight_only_comes_through_the_window():
     assert (dark == (gap > 0))[sure].all() and 5 < (~dark[:675]).sum() < 300
     lit = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), floor=-900, window=w, light="on")
     assert not any(i.name == "牆外側" for i in lit.items)                             # 晚上沒有太陽：不放，免得在牆上留下影子的條紋
+
+
+def test_sky_and_lamp_switch_separately():
+    """白天也能關燈：換窗外不動室內燈，換室內燈不動窗外。"""
+    go = scenery.switch
+    assert [go(m, lamp=False) for m in ("day", "day_on", "on", "off")] == ["day", "day", "off", "off"]
+    assert [go(m, lamp=True) for m in ("day", "day_on", "on", "off")] == ["day_on", "day_on", "on", "on"]
+    assert [go(m, day=True) for m in ("day", "day_on", "on", "off")] == ["day", "day_on", "day_on", "day"]
+    assert [go(m, day=False) for m in ("day", "day_on", "on", "off")] == ["off", "on", "on", "off"]
+    w = Window(at=(0, 45, 500), size=(600, 1100))
+    for mode, lamp, shade in (("day", 0, True), ("day_on", 1, True), ("on", 1, False), ("off", 0, False)):
+        s = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), floor=-900, window=w, light=mode)
+        assert max(m.glow for i in s.items if i.name == "頂燈" for m in i.meshes) == lamp and any(i.name == "牆外側" for i in s.items) == shade
+
+
+def _window_room():
+    return scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), floor=-900, window=Window(at=(0, 45, 500), size=(600, 1100)), light="day")
+
+
+def test_daylight_follows_what_covers_the_window():
+    import trimesh
+
+    from cad_motion.daylight import Daylight
+
+    m, still = trimesh.creation.box((700, 4, 1200)), (1, 0, 0, 0)
+    d = Daylight(_window_room(), {"板": (m.vertices, m.faces)})
+    assert d.share({}) == 1                                                          # 不在場
+    assert d.share({"板": ((0, 20, 500), still)}) < 0.05                              # 蓋住整個窗洞，只有旁邊漏一點
+    assert d.share({"板": ((0, 40, -100), still)}) == pytest.approx(0.5, abs=0.02)     # 蓋住下面一半，幾乎貼著窗戶
+    assert d.share({"板": ((0, -1200, 500), still)}) == 1                             # 房間裡的家具不算
+    plain = Daylight(_window_room(), {})                                            # 沒有 CAD：計算頁的簡化外形
+    box, sheet = [((0, 20, 500), np.eye(3), (700, 4, 1200))], [[(-350, 20, -100), (350, 20, -100), (350, 20, 1100), (-350, 20, 1100)]]
+    assert plain.share({}) == 1 and plain.share({}, box) == d.share({"板": ((0, 20, 500), still)})
+    assert plain.share({}, sheets=sheet) == plain.share({}, sheets=[sheet[0][::-1]]) == pytest.approx(plain.share({}, box), abs=0.01)
+
+
+def test_daylight_through_slats():
+    """和解析解比：很寬的水平薄片，間距＝寬度。天空均勻時，兩片之間看得到的比例（兩條平行線段的角係數）是 √2 − 1。"""
+    from cad_motion.daylight import Daylight
+
+    w = Window(at=(0, 45, 500), size=(4000, 1000))
+    s = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), space=((-3000, -4000), (3000, 45)), floor=-900, window=w, light="day")
+    P = 50.0
+    flat = [((0, 45 - P / 2, z), np.eye(3), (20000, P, 0.02)) for z in np.arange(-3000, 4001, P)]
+    shut = [((0, 45 - P / 2, z), np.eye(3), (20000, 1, P + 1)) for z in np.arange(-3000, 4001, P)]
+    d = Daylight(s, {})
+    assert d.share({}, flat) == pytest.approx(2 ** 0.5 - 1, abs=0.02)
+    assert d.share({}, shut) == 0
+
+
+def test_parts_without_cad_also_block_the_window():
+    """互動頁：葉片只有簡化外形，轉 90° 蓋住窗戶時，透光要跟著變少。"""
+    from types import SimpleNamespace
+
+    from cad_motion.viewer import App
+
+    cfg = parse({"schema": 1, "name": "t", "scene": {"use": "room", "floor": -900, "window": {"at": [0, 45, 500], "size": [600, 1100]}},
+                 "parts": {"base": {"fixed": True}, "flap": {"mass": {"kg": 1, "basis": "assumed"}, "com": [0, -575, -60], "visual": [{"box": [700, 1150, 4], "at": [0, -575, -60]}]}},
+                 "joints": {"a": {"type": "revolute", "parent": "base", "child": "flap", "at": [0, 0, -60], "axis": [-1, 0, 0], "range": [0, 90], "stops": ["開", "關"]}},
+                 "drives": {"a": {"joint": "a"}}})
+    got = []
+    for deg in (0, 90):
+        mech = Mechanism(cfg)
+        mech.goto(a=deg)
+        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], phys=Physics(mech), stage=_window_room(), sun="day", shades={}, share=2.0, dim=got.append)
+        App._shade(app, [])
+        App._daylight(app)
+    assert got[0] > 0.6 and got[1] < 0.15, got

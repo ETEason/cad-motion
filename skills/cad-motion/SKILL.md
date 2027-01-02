@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.2.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.3.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -49,6 +49,12 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 
 只需要其中幾步就只做那幾步。沒有封閉迴路或會動的零件時，跳過 2～5。
 **有做動畫就一起給互動頁**（第 5 步），並用一句話說明差別：CAD Viewer 的動畫只能播放；`view` 的頁面能拉滑桿、看極限、開物理模式和使用情境。只給動畫，使用者會以為模擬就只有這樣。
+
+**誰做什麼：** 專案裡的事都由處理專案的你做：設定檔、情境、窗戶和家具、眼睛位置、產生設定的腳本、專案自己的檢查程式。工具的程式、頁面的版面和按鈕是所有專案共用的。遇到工具做不到的：
+
+1. 先查 [references/config.md](references/config.md)、[references/calc.md](references/calc.md) 有沒有欄位能做到；多半是設定沒寫，不是工具不行。
+2. 真的沒有，而且只有這個專案需要：在專案裡另外寫程式，讀 STEP 或工具的輸出；不要改裝好的工具，更新時會被蓋掉，別的專案也用不到。
+3. 換一個專案也會遇到的（錯誤、少了欄位、畫面不對）：告訴使用者這是工具的問題，寫下重現的設定、量到的數字和建議，到來源的 GitHub 專案改。能先繞過的就繞過，並說明繞過了什麼。
 
 ## 做一份機構設定
 
@@ -94,7 +100,8 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    - 桌上的東西用 `desk`，掛在牆上、門上或人會走動的用 `room`；家具有 CAD 就寫 `[[scene.models]]`，不要另外寫程式畫。
    - 房間照實際的樣子寫：家具靠哪面牆（`space`）、天花板高（`height`）、有沒有窗、窗在哪（`window`；百葉窗、窗簾這種裝在窗上的，一定要指定位置）、燈在哪（`lamp`）。不知道的先問或標明是估計。
    - `eyes` 寫使用者真的會待的位置（坐著、躺著、站著）；`scenarios` 只做 2～4 個，每個對應一種實際用法。
-   - 看螢幕、投影用 `light = "off"`：房間只有畫面照出來的光。
+   - 光線分「窗外」和「室內燈」：`day`（白天、燈關著）、`day_on`（白天又開燈）、`on`（晚上開燈）、`off`（晚上關燈）。看螢幕、投影用 `off`：房間只有畫面照出來的光。
+   - 指定了窗戶位置時，白天的房間會跟著窗戶被擋住多少變亮變暗（葉片、窗簾、家具都算）。這是示意，不能用來判斷實際多亮或會不會漏光。
    - 情境不影響求解、極限和干涉。道具只有 `view` 的物理模式能拖；計算頁的道具只是擺設。沒寫 `collision` 的零件用凸包碰道具，凹處會被填滿。
    - 畫面由看網頁那台電腦的 GPU 即時畫，不用事先算圖；物理用執行工具那台的 CPU。
    - 操作方式會在第一次開網頁時彈出，之後在「外觀 → 操作說明」。按「情境」一鍵切換。第一人稱按眼睛的名稱進去，拖曳＝轉頭，W A S D＝走動，空白鍵＝升高，Shift＝降低，滾輪＝放大，按「離開」回來。
@@ -177,7 +184,7 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 物理模式掉下去穿過止擋 | `stop_model = "contact"` 但沒寫 `collision` |
 | 鋁管太重 | CAD 畫成實心；在 `[[materials]]` 用 `kg_each` 寫實際重量 |
 | 「物理模擬不穩定，已停止」 | 很輕的零件設了很大的阻尼；改設在減速後的輸出端，或設小一點 |
-| 百葉窗、窗簾關了房間還是亮 | 沒有指定窗戶位置；寫 `window = { at, size }`，那面牆才會擋住日光 |
+| 百葉窗、窗簾關了房間還是亮 | 沒有指定窗戶位置：寫 `window = { at, size }`；或室內燈開著（`day_on`、`on`）：按「關燈」 |
 | 情境畫面不順 | 看網頁的電腦沒開硬體加速，或顯示晶片太舊；情境選「無」就不畫影子和背景 |
 | port 被占用 | 換 `--port`；不要停掉不是自己啟動的服務 |
 | 遠端看不到網頁 | 服務只綁 127.0.0.1；用 VS Code 的 port forwarding 或 `ssh -L` |

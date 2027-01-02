@@ -160,7 +160,7 @@ class Scenario:
 
     values: dict = field(default_factory=dict)      # {輸入名稱: 數值}，其他輸入不變
     scene: str | None = None                # none、desk、room
-    light: str | None = None                # day、on（開燈）、off（關燈）
+    light: str | None = None                # day（白天、關燈）、day_on（白天開燈）、on（晚上開燈）、off（晚上關燈）
     eye: str | None = None                  # Eye 的名稱；""＝離開第一人稱
 
 
