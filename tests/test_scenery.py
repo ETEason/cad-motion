@@ -232,7 +232,7 @@ def test_parts_without_cad_also_block_the_window():
     for deg in (0, 90):                                                             # 在背景算，等它算完
         mech = Mechanism(cfg)
         mech.goto(a=deg)
-        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], phys=Physics(mech), stage=_window_room(), sun="day", shades={}, shade=None, dim=got.append)
+        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], phys=Physics(mech), stage=_window_room(), sun="day", shades={}, shade=None, level=1.0, dim=got.append)
         App._shade(app, [])
         App._daylight(app)
         app.shade.level = 2.0                                                       # 一定會回報
@@ -241,3 +241,18 @@ def test_parts_without_cad_also_block_the_window():
         app.shade.tick()
         app.shade.close()
     assert got[0] > 0.6 and got[1] < 0.15, got
+
+
+@pytest.mark.parametrize("kind", ["desk", "room"])
+def test_relight_redraws_everything_that_changes_with_the_light(kind):
+    """換光線只重畫 LIT 裡的東西：其他東西在每一種光線下都要完全一樣，位置也不能跑掉。"""
+    def look(mode):
+        w = Window(at=(0, 45, 500), size=(600, 1100)) if kind == "room" else True
+        s = scenery.build(kind, (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), window=w, light=mode, **({"floor": -900} if kind == "room" else {}))
+        return {i.name: (tuple(i.at), i.yaw, i.kg, i.shadow, [(m.color, m.glow, m.v.tobytes()) for m in i.meshes]) for i in s.items}
+    day = look("day")
+    for mode in ("day_on", "on", "off"):
+        other = look(mode)
+        changed = {n for n in day.keys() | other.keys() if day.get(n) != other.get(n)}
+        assert changed and changed <= set(scenery.LIT)
+    assert not any(day[n][2] for n in scenery.LIT if n in day)                        # 都不是可以拖的道具

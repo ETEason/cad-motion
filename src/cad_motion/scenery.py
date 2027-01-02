@@ -19,8 +19,7 @@ from trimesh.visual.material import PBRMaterial
 from . import look
 
 PLACES = {"無": "none", "書桌": "desk", "房間": "room"}
-SKY = {"白天": True, "晚上": False}
-LAMP = {"開燈": True, "關燈": False}
+LIT = ("窗", "牆外側", "天花板", "頂燈", "檯燈")     # 換光線時外形會變的東西；都不會動，物理模式也不受影響
 EYE = 10.0                                # 第一人稱時，視點離轉動中心幾 mm（webpage.py 用「最近＝最遠」認出第一人稱，走路速度也由它換算）
 FOV = 65.0                                # 第一人稱的垂直視角（度）
 STAND = 1550.0                            # 站著時眼睛離地
@@ -525,8 +524,20 @@ def _room(lo, hi, floor, back, right, space, height, lamp, has_window, light, bu
 # ---- 畫出來 ----
 def add(scene, stage: Stage, M: float, hide=lambda h: None) -> dict:
     """M＝1 mm 畫成多大。回傳 {名稱: (座標框, [網格])}。"""
+    return _draw(scene, stage.items, M)
+
+
+def relight(scene, drawn: dict, stage: Stage, M: float):
+    """只換光線：重畫燈、窗和擋日光的牆，其他東西留著。stage 是照新的光線擺的；drawn 會跟著更新。"""
+    for n in LIT:
+        if n in drawn:
+            drawn.pop(n)[0].remove()
+    drawn.update(_draw(scene, [it for it in stage.items if it.name in LIT], M))
+
+
+def _draw(scene, items, M):
     out = {}
-    for it in stage.items:
+    for it in items:
         frame = scene.add_frame(f"/scenery/{it.name}", show_axes=False, position=np.array(it.at) * M, wxyz=(np.cos(np.radians(it.yaw) / 2), 0, 0, np.sin(np.radians(it.yaw) / 2)))
         out[it.name] = frame, [_add(scene, f"/scenery/{it.name}/{k}", m, M, it.shadow) for k, m in enumerate(it.meshes)]
     return out
@@ -552,7 +563,7 @@ def _glow(mode, big, screen):
     return (0.004, 0.0, 0.0) if screen else (0.05, 0.08, 0.0)
 
 
-def light(scene, stage: Stage, mode: str, M: float, screen=False):
+def light(scene, stage: Stage, mode: str, M: float, screen=False, share=1.0):
     """白天：窗外進來的主光＋室內反射光。開燈：頂燈（房間）或檯燈（書桌）。都沒有：只有發光的畫面（screen）照亮四周（screen_light）。
 
     回傳 dim(透光比例)：白天的反射光跟著窗戶透進來多少變（daylight.py）；主光被擋住多少由影子決定。"""
@@ -586,7 +597,7 @@ def light(scene, stage: Stage, mode: str, M: float, screen=False):
         k = low + (full - low) * np.sqrt(np.clip(share, 0, 1))      # 開根號：眼睛會適應，光剩四分之一時看起來還有一半亮
         scene.configure_environment_map("apartment", environment_intensity=float(k[0]))
         fill.intensity, rim.intensity = float(k[1]), float(k[2])
-    dim(1.0)
+    dim(share)                                         # 還沒重算之前，先用上次的透光比例，才不會閃一下
     return dim
 
 

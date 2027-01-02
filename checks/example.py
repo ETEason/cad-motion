@@ -137,8 +137,8 @@ def view():
         p.drop()
         p.p.get_by_label("物理模式").click()
         p.p.wait_for_timeout(700)
-        p.click("晚上", 1800)                                         # 白天關燈只關檯燈，外面還是亮的
-        p.click("關燈", 1800)
+        p.p.get_by_label("白天", exact=True).click()                     # 只關檯燈的話，窗外還是亮的
+        p.p.wait_for_timeout(1800)
         night = p.shot(OUT / "view_關燈.png")
         p.click("無", 1800)
         bare = p.shot(OUT / "view_沒有情境.png")

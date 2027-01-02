@@ -15,7 +15,7 @@ from . import look, scenery, webpage
 from .calc import Ball, Box, Calc, CalcError, Eye, Label, Line, Part, Plot, Rod, Sheet, simple
 from .config import ConfigError
 from .daylight import Daylight, Dimmer, box_between
-from .viewer import BACKGROUNDS, HOST, TYPING, Eyes, _rgb, place_gui, start_server
+from .viewer import BACKGROUNDS, HOST, TYPING, Eyes, Lights, _rgb, place_gui, start_server
 
 SWEEP_BUDGET = 0.012                      # 每輪最多花幾秒算圖表，滑桿才不會卡
 SAME = "自動"
@@ -222,6 +222,7 @@ class Page:
         self.nodes, self.seen, self.note = [], None, ""
         self.use, self.sun, self.stage = c.place.use, c.place.lit(), None      # 情境、光線、目前的擺設
         self.dim, self.day, self.shade = None, None, None         # 調白天的亮度；算窗戶透光的模型；在背景算的（Dimmer）
+        self.level, self.drawn = 1.0, {}                  # 上次算出來的透光比例；情境裡畫出來的東西
         self.here = {}
         self.images, self.glows, self.inside = {}, {}, {}        # 貼圖的平面；它們發的光；在第一人稱裡的瀏覽器 → 哪個眼睛
         self.good, self.stop = dict(self.start), ""       # 上一組實體做得到的輸入；停在極限的原因
@@ -252,6 +253,7 @@ class Page:
         if self.c.scenarios:
             b = g.add_button_group("情境", list(self.c.scenarios))
             b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
+        self.lights = Lights(self.server, self.events, self.c.place, self.use, self.sun)
         self.eyes = Eyes(self.server, [s.name for s in self.c.shapes(self.start, self.c.run(self.start)) if isinstance(s, Eye)] or ["正面"], self.events)
         self.sliders = {}
         groups = {}
@@ -282,7 +284,7 @@ class Page:
             up.on_upload(lambda _: self.events.put(("load", (up.value.name, up.value.content))))
             self.file_note = g.add_markdown("")
         with g.add_folder("外觀", expand_by_default=False):
-            place_gui(self.server, self.events, self.c.place)
+            place_gui(self.server, self.events)
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", _rgb(BACKGROUNDS[e.target.value]))))
             g.add_button(webpage.HELP)
@@ -357,9 +359,28 @@ class Page:
     # ---- 情境 ----
     def _restage(self):
         """擺上或收掉情境。道具避開預設位置的每個零件。"""
-        for frame, _ in getattr(self, "drawn", {}).values():
+        for frame, _ in self.drawn.values():
             frame.remove()
-        self.drawn, self.stage = {}, None
+        self.drawn, self.stage = {}, self._stage()
+        if self.stage:
+            self.drawn = scenery.add(self.server.scene, self.stage, self.unit)
+        self._light()
+        for e in self.edges:                              # 情境裡有影子和材質，不需要輪廓線
+            e.visible = not self.stage
+        self.seen = None                                  # 關燈時畫面要發光
+
+    def _relight(self, sun):
+        """只換光線：其他東西和視角都留著。"""
+        if sun == self.sun:
+            return
+        self.sun = sun
+        if self.stage:
+            self.stage = self._stage()
+            scenery.relight(self.server.scene, self.drawn, self.stage, self.unit)
+        self._light()
+        self.seen = None
+
+    def _stage(self):
         if self.use != "none":
             shapes, busy = self.c.shapes(self.c.defaults, self.base), []
             for s in shapes:
@@ -368,19 +389,16 @@ class Page:
                     busy += [((w := v @ R.T + t).min(0), w.max(0)) for _, v, _ in self.cad[s.name]]
                 elif isinstance(s, (Box, Rod, Part)):
                     busy += [extent([q]) for q in simple([s]) if isinstance(q, (Box, Rod))]
-            self.stage = scenery.of(self.c.place, self.use, *self.reach, self.c.view, self.sun, busy)
-            self.drawn = scenery.add(self.server.scene, self.stage, self.unit)
-        self._light()
-        for e in self.edges:                              # 情境裡有影子和材質，不需要輪廓線
-            e.visible = not self.stage
-        self.seen = None                                  # 關燈時畫面要發光
+            return scenery.of(self.c.place, self.use, *self.reach, self.c.view, self.sun, busy)
+        return None
 
     def _light(self):
         if self.shade:
             self.shade.close()
-            self.shade = None
+            self.level, self.shade = self.shade.level, None
+        self.lights.show(self.use, self.sun)
         if self.stage:
-            self.dim = scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base))))
+            self.dim = scenery.light(self.server.scene, self.stage, self.sun, self.unit, screen=any(isinstance(s, Sheet) and s.image for s in simple(self.c.shapes(self.c.defaults, self.base))), share=self.level if self.stage.opening else 1.0)
         else:
             look.lights(self.server.scene, np.array(self.c.view, float))
 
@@ -393,7 +411,7 @@ class Page:
             self.day = Daylight(self.stage, {n: join(Q) for n, Q in self.cad.items() if Q})
         solid = [s for s in shapes if getattr(s, "opacity", None) is None or s.opacity > 0.5]
         boxes = [(s.at, Rotation.from_quat(np.roll(quat(s.axis, s.deg), -1)).as_matrix(), s.size) for s in solid if isinstance(s, Box)] + [box_between(s.a, s.b, s.width) for s in solid if isinstance(s, Rod)]
-        self.shade = self.shade or Dimmer(self.day, self.dim)
+        self.shade = self.shade or Dimmer(self.day, self.dim, self.level)
         self.shade.want({s.name: (s.place()[1], quat(s.axis, s.deg)) for s in parts}, boxes, [s.corners for s in solid if isinstance(s, Sheet) and not s.image])
 
     def _eye(self, name):
@@ -490,10 +508,8 @@ class Page:
             elif kind == "scene" and arg != self.use:
                 self.use = arg
                 self._restage()
-            elif kind in ("sky", "lamp"):
-                was, self.sun = self.sun, scenery.switch(self.sun, **{"day" if kind == "sky" else "lamp": arg})
-                if self.sun != was:
-                    self._restage()
+            elif kind == "light":
+                self._relight(scenery.switch(self.sun, **{arg[0]: arg[1]}))
             elif kind == "eye":
                 self._enter(*arg)
             elif kind == "scenario":
@@ -515,7 +531,9 @@ class Page:
     def _scenario(self, client, name):
         s = self.c.scenarios[name]
         use, sun = s.scene or self.use, self.c.place.lit(s.light) if s.light else self.sun
-        if (use, sun) != (self.use, self.sun):
+        if use == self.use:
+            self._relight(sun)
+        else:
             self.use, self.sun = use, sun
             self._restage()
         if s.values:

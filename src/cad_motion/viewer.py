@@ -155,16 +155,32 @@ class Eyes:
             scenery.enter(client, eye[0], eye[1], M, eye[2])
 
 
-def place_gui(server, events, place):
-    """選場景和光線的按鈕。place＝設定（config.Scene）。"""
+class Lights:
+    """「室內燈」「白天」開關，直接看得到現在是開還是關。沒有情境時不顯示；沒有窗戶就沒有「白天」。"""
+
+    def __init__(self, server, events, place, use, mode):
+        g = server.gui
+        self.lamp = g.add_checkbox("室內燈", scenery.lamp_on(mode))
+        self.day = g.add_checkbox("白天", scenery.is_day(mode), hint="窗外的天色") if place.window else None
+        for box, k in ((self.lamp, "lamp"), (self.day, "day")):
+            if box:
+                box.on_update(lambda e, k=k: events.put(("light", (k, e.target.value))) if e.client else None)     # 只收使用者按的；情境也會改它
+        self.show(use, mode)
+
+    def show(self, use, mode):
+        for box, on in ((self.lamp, scenery.lamp_on(mode)), (self.day, scenery.is_day(mode))):
+            if box:
+                if box.value != on:
+                    box.value = on
+                if box.visible != (use != "none"):
+                    box.visible = use != "none"
+
+
+def place_gui(server, events):
+    """選場景的按鈕。"""
     g = server.gui
     b = g.add_button_group("場景", list(scenery.PLACES), hint="只影響顯示")
     b.on_click(lambda e: events.put(("scene", scenery.PLACES[e.target.value])))
-    if place.window:
-        b = g.add_button_group("窗外", list(scenery.SKY))
-        b.on_click(lambda e: events.put(("sky", scenery.SKY[e.target.value])))
-    b = g.add_button_group("室內燈", list(scenery.LAMP))
-    b.on_click(lambda e: events.put(("lamp", scenery.LAMP[e.target.value])))
 
 
 class App:
@@ -185,6 +201,7 @@ class App:
         self.use, self.sun = cfg.scene.use, cfg.scene.lit()       # 情境、光線
         self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
         self.dim, self.shades, self.shade = None, {}, None        # 調白天的亮度；組態 → 擋窗戶的零件；目前用的（Dimmer）
+        self.level = 1.0                              # 上次算出來的透光比例
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
@@ -206,6 +223,7 @@ class App:
         if self.cfg.scenarios:
             b = g.add_button_group("情境", list(self.cfg.scenarios))
             b.on_click(lambda e: self.events.put(("scenario", (e.client, e.target.value))))
+        self.lights = Lights(self.server, self.events, self.cfg.scene, self.use, self.sun)
         self.eyes = Eyes(self.server, list(self.cfg.eyes) or ["正面"], self.events)
         self.sliders = {}
         for k, d in self.cfg.drives.items():
@@ -227,7 +245,7 @@ class App:
         self.reset_btn.on_click(lambda _: self.events.put(("reset", None)))
         self.table = g.add_markdown("")
         with g.add_folder("外觀", expand_by_default=False):
-            place_gui(self.server, self.events, self.cfg.scene)
+            place_gui(self.server, self.events)
             b = g.add_button_group("背景", list(BACKGROUNDS))
             b.on_click(lambda e: self.events.put(("background", BACKGROUNDS[e.target.value])))
             self.bg = g.add_rgb("自訂", _rgb(self.cfg.view.background))
@@ -325,7 +343,7 @@ class App:
         self.props = {}
         if not self.stage:
             return
-        drawn = scenery.add(self.server.scene, self.stage, M)
+        drawn = self.drawn = scenery.add(self.server.scene, self.stage, M)
         for it in self.stage.movable:
             b = self.phys.model.body(f"scenery {it.name}").id
             frame, handles = drawn[it.name]
@@ -341,8 +359,6 @@ class App:
 
     def _shade(self, solid):
         """指定了窗戶的房間，白天：準備好算窗戶透光多少（daylight.py）。同一個組態只做一次。"""
-        if self.shade:
-            self.shade.close()
         self.shade = None
         if not (self.stage and self.stage.opening and scenery.is_day(self.sun)):
             return
@@ -359,7 +375,7 @@ class App:
             if solid:
                 meshes["家具"] = join(solid, 0)
             self.shades[name] = Daylight(self.stage, meshes)
-        self.shade = Dimmer(self.shades[name], self.dim)
+        self.shade = Dimmer(self.shades[name], self.dim, self.level)
 
     def _daylight(self):
         """葉片、窗簾動了：房間跟著變亮變暗。"""
@@ -376,8 +392,12 @@ class App:
         return 3.2 * axis * (1 if axis.sum() >= 0 else -1) + np.array([0.3, 0.6, 0.5])      # 沿第一個轉軸看過去，稍微偏一點
 
     def _lights(self):
+        if self.shade:
+            self.shade.close()
+            self.level, self.shade = self.shade.level, None
+        self.lights.show(self.use, self.sun)
         if self.stage:
-            self.dim = scenery.light(self.server.scene, self.stage, self.sun, M)
+            self.dim = scenery.light(self.server.scene, self.stage, self.sun, M, share=self.level if self.stage.opening else 1.0)
         else:
             look.lights(self.server.scene, self._view())
 
@@ -517,9 +537,8 @@ class App:
             return                                     # 同上，程式自己改了勾選
         if kind == "eye":
             return self.eyes.go(arg[0], self._eye(arg[1]), M)
-        if kind in ("sky", "lamp"):
-            was, self.sun = self.sun, scenery.switch(self.sun, **{"day" if kind == "sky" else "lamp": arg})
-            return self._restage() if self.stage and self.sun != was else None
+        if kind == "light":
+            return self._relight(scenery.switch(self.sun, **{arg[0]: arg[1]}))
         if kind == "scene":
             if arg != self.use:
                 self.use = arg
@@ -561,15 +580,31 @@ class App:
             self.goal.pop(arg[0], None)
         self.dirty = True
 
+    def _relight(self, sun):
+        """只換光線：機構、動作、物理模式、視角都不受影響。"""
+        if sun == self.sun:
+            return
+        self.sun = sun
+        if not self.stage:
+            return self._lights()
+        self.stage, solid = self._stage()
+        with self.server.atomic():
+            scenery.relight(self.server.scene, self.drawn, self.stage, M)
+            self._lights()
+        self._shade(solid)
+        self.dirty = True                              # 重算透光
+
     def _restage(self):
-        """換情境或光線：機構留在原來的姿勢。"""
+        """換情境：機構留在原來的姿勢。"""
         self.play = None
         self.load(self.mech.setup_name or None, self.mech.pose)
 
     def _scenario(self, client, name):
         s = self.cfg.scenarios[name]
         use, sun, setup = s.scene or self.use, self.cfg.scene.lit(s.light) if s.light else self.sun, s.setup or self.mech.setup_name
-        if (use, sun, setup) != (self.use, self.sun, self.mech.setup_name):
+        if (use, setup) == (self.use, self.mech.setup_name):
+            self._relight(sun)
+        else:
             self.use, self.sun = use, sun
             if setup != self.mech.setup_name:
                 self._switch(setup)
