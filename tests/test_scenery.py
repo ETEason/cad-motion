@@ -229,10 +229,15 @@ def test_parts_without_cad_also_block_the_window():
                  "joints": {"a": {"type": "revolute", "parent": "base", "child": "flap", "at": [0, 0, -60], "axis": [-1, 0, 0], "range": [0, 90], "stops": ["開", "關"]}},
                  "drives": {"a": {"joint": "a"}}})
     got = []
-    for deg in (0, 90):
+    for deg in (0, 90):                                                             # 在背景算，等它算完
         mech = Mechanism(cfg)
         mech.goto(a=deg)
-        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], phys=Physics(mech), stage=_window_room(), sun="day", shades={}, share=2.0, dim=got.append)
+        app = SimpleNamespace(cfg=cfg, mech=mech, pieces=[], phys=Physics(mech), stage=_window_room(), sun="day", shades={}, shade=None, dim=got.append)
         App._shade(app, [])
         App._daylight(app)
+        app.shade.level = 2.0                                                       # 一定會回報
+        app.shade.tick()
+        app.shade.job.result()
+        app.shade.tick()
+        app.shade.close()
     assert got[0] > 0.6 and got[1] < 0.15, got

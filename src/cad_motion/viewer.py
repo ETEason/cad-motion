@@ -24,7 +24,7 @@ from mjviser.interaction import _RESUME_SECONDS, Perturbation
 
 from . import look, scenery, webpage
 from .config import Config, ConfigError
-from .daylight import FADE, Daylight
+from .daylight import Daylight, Dimmer
 from .geometry import color, finish, load_pieces, scene_pieces
 from .interference import Route
 from .physics import COLLIDE, SCENERY, STAND_IN, TIMESTEP, VISUAL, Physics, _frame
@@ -184,8 +184,7 @@ class App:
         self.travels: dict[str, Travel] = {}          # 組態 → 每支滑桿的行程
         self.use, self.sun = cfg.scene.use, cfg.scene.lit()       # 情境、光線
         self.stage, self.reach, self.furniture = None, {}, None   # 目前的擺設；組態 → 機構動起來佔的範圍；家具的外形
-        self.dim, self.shades, self.shade = None, {}, None        # 調白天的亮度；組態 → 擋窗戶的零件；目前用的
-        self.share, self.stale, self.checked = 1.0, False, 0.0    # 窗戶透光的比例；姿勢變了還沒重算；上次算的時間
+        self.dim, self.shades, self.shade = None, {}, None        # 調白天的亮度；組態 → 擋窗戶的零件；目前用的（Dimmer）
         self.stuck: list[str] = []                    # 現在不能動、沒有顯示的滑桿和原因
         self.note = ""
         try:
@@ -342,6 +341,8 @@ class App:
 
     def _shade(self, solid):
         """指定了窗戶的房間，白天：準備好算窗戶透光多少（daylight.py）。同一個組態只做一次。"""
+        if self.shade:
+            self.shade.close()
         self.shade = None
         if not (self.stage and self.stage.opening and scenery.is_day(self.sun)):
             return
@@ -358,19 +359,14 @@ class App:
             if solid:
                 meshes["家具"] = join(solid, 0)
             self.shades[name] = Daylight(self.stage, meshes)
-        self.shade, self.stale, self.checked = self.shades[name], True, 0.0
+        self.shade = Dimmer(self.shades[name], self.dim)
 
     def _daylight(self):
         """葉片、窗簾動了：房間跟著變亮變暗。"""
-        if not (self.shade and self.stale) or time.perf_counter() - self.checked < FADE:
-            return
-        m, d = self.phys.model, self.phys.data
-        at = {n: (d.xpos[b] / M, d.xquat[b]) for n in self.shade.names if n in self.mech.parts for b in [m.body(n).id]}
-        share = self.shade.share({"家具": ((0, 0, 0), (1, 0, 0, 0)), **at})
-        self.stale, self.checked = False, time.perf_counter()
-        if abs(np.sqrt(share) - np.sqrt(self.share)) > 0.01:
-            self.share = share
-            self.dim(share)
+        if self.shade:
+            m, d = self.phys.model, self.phys.data
+            at = {n: (d.xpos[b] / M, d.xquat[b].copy()) for n in self.shade.day.names if n in self.mech.parts for b in [m.body(n).id]}
+            self.shade.want({"家具": ((0, 0, 0), (1, 0, 0, 0)), **at})
 
     def _view(self):
         """從哪個方向看。"""
@@ -381,7 +377,7 @@ class App:
 
     def _lights(self):
         if self.stage:
-            self.dim, self.share = scenery.light(self.server.scene, self.stage, self.sun, M), 1.0
+            self.dim = scenery.light(self.server.scene, self.stage, self.sun, M)
         else:
             look.lights(self.server.scene, self._view())
 
@@ -698,8 +694,10 @@ class App:
                             look.mark(e, c, b == sel)
                             e.visible = b == sel or not self.stage
             self.lit = sel
-            self.dirty, self.stale = False, True
-        self._daylight()
+            self.dirty = False
+            self._daylight()
+        if self.shade:
+            self.shade.tick()
 
     def report(self):
         unit = {"angle": "°", "point": " mm"}

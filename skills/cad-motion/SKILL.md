@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.3.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.4.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -54,7 +54,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 
 1. 先查 [references/config.md](references/config.md)、[references/calc.md](references/calc.md) 有沒有欄位能做到；多半是設定沒寫，不是工具不行。
 2. 真的沒有，而且只有這個專案需要：在專案裡另外寫程式，讀 STEP 或工具的輸出；不要改裝好的工具，更新時會被蓋掉，別的專案也用不到。
-3. 換一個專案也會遇到的（錯誤、少了欄位、畫面不對）：告訴使用者這是工具的問題，寫下重現的設定、量到的數字和建議，到來源的 GitHub 專案改。能先繞過的就繞過，並說明繞過了什麼。
+3. 換一個專案也會遇到的（錯誤、少了欄位、畫面不對）：這是工具的問題，不要自己動手改：把重現的設定、量到的數字和建議寫下來告訴使用者，由他交給維護 cad-motion 的人；使用者明確要你改工具時才改，改的是來源的 GitHub 專案，不是裝好的那份。能先繞過的就繞過，並說明繞過了什麼。
 
 ## 做一份機構設定
 

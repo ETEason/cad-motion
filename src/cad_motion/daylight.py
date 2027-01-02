@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
+
 import mujoco
 import numpy as np
 
@@ -54,7 +58,7 @@ def box_between(a, b, width):
 class Daylight:
     def __init__(self, stage, meshes: dict):
         """stage：窗戶指定了位置的房間。meshes：{名稱: (頂點, 三角形)}，在零件自己的座標，mm。"""
-        self.names = list(meshes)
+        self.names, self.lock = list(meshes), Lock()      # 換光線時，上一個 Dimmer 可能還在算
         self.main = _model(meshes.values()) if meshes else None
         n, up = np.array(stage.inward, float), np.array([0, 0, 1.0])
         side, (w, h) = np.cross(up, n), stage.opening
@@ -77,14 +81,41 @@ class Daylight:
         """透光的比例，0～1。poses：{名稱: (位置 mm, 四元數 wxyz)}，沒寫到的零件不在場。boxes、sheets：形狀會變的簡單外形；sheets 是凸多邊形的角。"""
         hit = np.zeros((POINTS, WAYS), bool)
         if self.main:
-            model, data = self.main
-            for i, n in enumerate(self.names):
-                at, q = poses.get(n, ((0, 0, FAR / U.M), (1, 0, 0, 0)))
-                k = model.body(f"b{i}").mocapid[0]
-                data.mocap_pos[k], data.mocap_quat[k] = np.asarray(at, float) * U.M, q
-            hit |= self._hits(model, data)
+            with self.lock:
+                model, data = self.main
+                for i, n in enumerate(self.names):
+                    at, q = poses.get(n, ((0, 0, FAR / U.M), (1, 0, 0, 0)))
+                    k = model.body(f"b{i}").mocapid[0]
+                    data.mocap_pos[k], data.mocap_quat[k] = np.asarray(at, float) * U.M, q
+                hit |= self._hits(model, data)
         flat = [(np.array(c, float), [(0, i, i + 1) for i in range(1, len(c) - 1)]) for c in sheets]
         if boxes or flat:
             # 薄片正反面都要擋得住：每片做成有兩面
             hit |= self._hits(*_model([(np.concatenate([v, v]), np.array(f + [(c + len(v), b + len(v), a + len(v)) for a, b, c in f])) for v, f in flat], boxes, moving=False))
         return float(1 - hit.mean())
+
+
+class Dimmer:
+    """在背景算透光、調房間亮度：大的組合件一次要 70 ms，放在主迴圈裡動作會停頓。"""
+
+    def __init__(self, day: Daylight, dim):
+        self.day, self.dim = day, dim
+        self.pool, self.job, self.next = ThreadPoolExecutor(1), None, None
+        self.level, self.began = 1.0, -np.inf         # 目前畫面上的透光比例；上次開始算的時間
+
+    def want(self, *shapes):
+        """記下最新的姿勢（share 的參數，要是複本）；還沒輪到的舊姿勢直接丟掉。"""
+        self.next = shapes
+
+    def tick(self):
+        """主迴圈常常呼叫，不會等。"""
+        if self.job and self.job.done():
+            share, self.job = self.job.result(), None
+            if abs(np.sqrt(share) - np.sqrt(self.level)) > 0.01:
+                self.level = share
+                self.dim(share)
+        if self.next and not self.job and time.perf_counter() - self.began >= FADE:
+            self.job, self.next, self.began = self.pool.submit(self.day.share, *self.next), None, time.perf_counter()
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
