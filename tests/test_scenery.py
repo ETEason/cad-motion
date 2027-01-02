@@ -139,3 +139,25 @@ def test_window_can_be_placed_behind_the_mechanism():
     assert np.ptp(v[:, 0]) == pytest.approx(646, abs=1) and v[:, 1].min() > 0          # 外框不會穿過機構
     far = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), space=((-2000, -3000), (2000, 60)), window=w, light="day")
     assert far.window == pytest.approx((0, 60, 500))                                   # 牆已經寫好：窗戶貼到牆上
+
+
+def test_sunlight_only_comes_through_the_window():
+    """指定了窗戶：地板上每一點，只有對著窗洞的才照得到太陽。"""
+    w = Window(at=(0, 45, 500), size=(600, 1100))
+    s = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), floor=-900, window=w, light="day")
+    T = np.concatenate([(m.v + np.array(i.at))[m.f] for i in s.items if i.shadow and i.name in ("牆外側", "天花板") for m in i.meshes])
+    sun = s.window - s.inward * 1500 + (0, 0, 1500)                                  # 同 scenery.light
+    (x0, y0), (x1, y1) = s.space
+    P = np.array([(x, y, z) for x in np.linspace(x0 + 20, x1 - 20, 15) for y in np.linspace(y0 + 20, y1 - 20, 15) for z in (-890, 200, s.top - 30)])
+    d = P - sun
+    a, b, c = T[:, 0] - sun, T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]                      # 太陽到每一點的線段穿過哪些三角形
+    n = np.cross(b, c)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        k = (a * n).sum(1) / (d @ n.T)
+        h = k[..., None] * d[:, None] - a
+        u, v = ((x * n).sum(-1) / (n * n).sum(-1) for x in (np.cross(h, c), np.cross(b, h)))
+        dark = ((k > 0) & (k < 1) & (u >= 0) & (v >= 0) & (u + v <= 1)).any(1)
+    cross = sun + d * ((45 + 40 - sun[1]) / d[:, 1])[:, None]
+    gap = np.maximum(abs(cross[:, 0]) - 300, abs(cross[:, 2] - 500) - 550)
+    sure = abs(gap) > 40                                                            # 牆有厚度，窗洞邊緣不算
+    assert (dark == (gap > 0))[sure].all() and 5 < (~dark).sum() < len(P) / 2

@@ -86,7 +86,7 @@ class Way:
     at: float                                  # 停在哪裡
     why: str
     declared: float
-    graze: float | None = None                 # 剛開始接觸的位置；比 at 早一點（重疊要累積到 volume 才算碰到）
+    graze: tuple[float, str] | None = None     # 剛開始接觸的位置和零件；比 at 早一點（重疊要累積到 volume 才算碰到）
 
 
 @dataclass
@@ -108,7 +108,7 @@ def names(hit, n=2):
 
 
 def walk(con: Contacts, drive: str, side: int, base: dict, already, reach: float):
-    """從 base 往一邊走到相碰。回傳 (停在哪, 原因, 相碰的零件)。already：起點就重疊的，分開之後再碰到才算。"""
+    """從 base 往一邊走到相碰。回傳 (停在哪, 原因)。already：起點就重疊的，分開之後再碰到才算。"""
     m = con.mech
     kind = m.cfg.joints[m.drives[drive]].type
     v, h = base[drive], STEP[kind]
@@ -124,9 +124,9 @@ def walk(con: Contacts, drive: str, side: int, base: dict, already, reach: float
         keep, to = m.pose, v + side * min(h, abs(end - v))
         try:
             hit = fresh(m.goto(**{drive: to}), True)
-            why, blame = names(hit), tuple(hit)
+            why = names(hit)
         except SolveError:
-            hit, why, blame = True, "機構走不下去（死點）", ()
+            hit, why = True, "機構走不下去（死點）"
         if not hit:
             v = to
             continue
@@ -138,25 +138,24 @@ def walk(con: Contacts, drive: str, side: int, base: dict, already, reach: float
                 hit = fresh(m.goto(**{drive: mid}))
             except SolveError:
                 hit = {("機構走不下去", "死點"): 1.0}
-            if hit:
-                hi, why, blame = mid, names(hit), tuple(hit)
-            else:
-                lo = mid
+            lo, hi, why = (lo, mid, names(hit)) if hit else (mid, hi, why)
         m.pose = keep
-        return lo, why, blame
-    return end, "", ()
+        return lo, why
+    return end, ""
 
 
-def graze(con: Contacts, drive: str, side: int, base: dict, at: float, blame) -> float | None:
-    """從停下的位置往回找，擋住它的那幾組零件是從哪裡開始接觸的。起點就貼著的（壓入、軸孔）分不出來，不算。"""
+def graze(con: Contacts, drive: str, side: int, base: dict, at: float) -> tuple[float, str] | None:
+    """從停下的位置往回找第一個開始接觸的位置和零件；可能和擋住它的不是同一組。起點就貼著的（壓入、軸孔）分不出來，不算。"""
     m = con.mech
-    touch = lambda v: any(k in blame for k in con(m.goto(**{drive: v}), GRAZE))
+    touch = lambda v: {k: x for k, x in con(m.goto(**{drive: v}), GRAZE).items() if k not in old}
     try:
-        if touch(base[drive]):
+        old = {}
+        old = touch(base[drive])
+        if not (who := touch(at)):
             return None
-        m.goto(**{drive: at})
         h, v = STEP[m.cfg.joints[m.drives[drive]].type] / 4, at
-        while touch(v):
+        while hit := touch(v):
+            who = hit
             if (v - base[drive]) * side <= h:
                 v = base[drive]
                 break
@@ -164,8 +163,11 @@ def graze(con: Contacts, drive: str, side: int, base: dict, at: float, blame) ->
         lo, hi = v, v + side * min(h, abs(at - v))
         for _ in range(8):
             mid = (lo + hi) / 2
-            lo, hi = (lo, mid) if touch(mid) else (mid, hi)
-        return lo
+            if hit := touch(mid):
+                hi, who = mid, hit
+            else:
+                lo = mid
+        return lo, names(who)
     except SolveError:
         return None
 
@@ -188,9 +190,9 @@ def search(cfg: Config, setup: str | None, at: dict | None = None, bodies=None, 
             reach, far = 360.0 if turn else size, abs(end - base[k])
             if reach < far < np.inf:                         # 減速機構的輸入端會轉好幾圈：至少找到設定的範圍外面
                 reach = far * 1.05 + 10
-            v, why, blame = walk(con, k, side, base, out.already, reach)
+            v, why = walk(con, k, side, base, out.already, reach)
             m.pose = start
-            out.ways.append(Way(k, side, v, why, end, graze(con, k, side, base, v, blame) if blame else None))
+            out.ways.append(Way(k, side, v, why, end, graze(con, k, side, base, v) if why else None))
             q = {**start.joints, j: v + 0.1 * side}      # 只差這個驅動；interlocks 只看驅動和跟著走的關節
             out.guarded[k, side] = bool(why) and any(r.joint == j or r.by == j for r in m._rules) and bool(m.broken(q))
         log(f"{m.setup_name} {k} 完成")
@@ -239,10 +241,11 @@ def report(cfg: Config, f: Found) -> tuple[str, int]:
             bad += not ok
         else:
             say = f"{w.at:.2f}{u} 碰到 {w.why}；設定 {w.declared:g}" + (f"（早 {-over:.2f} 停）" if over < -0.1 else "")
-        if w.graze is not None and abs(w.at - w.graze) > 0.05:
-            say += f"；{w.graze:.2f}{u} 就開始接觸"
-            if (w.declared - w.graze) * w.side > 0.1 and not f.guarded.get((w.drive, w.side)):
-                say += f"，設定多了 {(w.declared - w.graze) * w.side:.2f}，不是故意壓緊就改成這個數字"
+        if w.graze and abs(w.at - w.graze[0]) > 0.02:
+            first, who = w.graze
+            say += f"；{first:.2f}{u} 就開始接觸" + (f"（{who}）" if set(who.split("、")) != set(w.why.split("、")) else "")
+            if (w.declared - first) * w.side > 0.1 and not f.guarded.get((w.drive, w.side)):
+                say += f"，設定多了 {(w.declared - first) * w.side:.2f}，不是故意壓緊就改成這個數字"
         out.append(f"  {cfg.drives[w.drive].label or w.drive} {'往上' if w.side > 0 else '往下'}：{say}")
     out.append(f"  允許的範圍裡取 {f.n_grid} 個姿勢：" + ("都沒有零件相碰" if not f.bad else f"✗ {len(f.bad)} 個有問題"))
     out += ["    " + "、".join(f"{k} {v:.2f}" for k, v in d.items()) + f"：{t}" for d, t in f.bad[:12]]

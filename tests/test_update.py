@@ -65,6 +65,8 @@ def test_unchanged_model_is_not_redone(job, tmp_path):
     code, text = job("same")
     assert code == 0 and "不用重做" in text
     assert all(f.stat().st_mtime_ns == t for f, t in made.items())
+    job.cfg.write_text(job.cfg.read_text(encoding="utf-8") + '\n[eyes."旁邊"]\nat = [0, -900, 300]\nlook = [0, 0, 0]\n', encoding="utf-8")
+    assert "不用重做" in job()[1]                                        # 只改畫面
 
 
 def test_moved_pivot_stops_and_tells_the_new_place(job, tmp_path):

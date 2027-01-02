@@ -28,6 +28,8 @@ SOLIMP = "0.95 0.99 0.001"     # 接觸、止擋
 # 迴路和連動要更硬：完整機構的左支架只靠 X 連桿撐著，接點差 0.01 mm，支架尾端就差約 0.1 mm。
 LOOP_SOLREF = "0.003 1"        # 不可小於 2 × timestep
 LOOP_SOLIMP = "0.999 0.9999 0.001"
+# 關節摩擦：用 MuJoCo 預設值時，不管摩擦寫多大都會以固定速度慢慢滑（自鎖的蝸桿幾秒就滑到底）；這組值對 12 g 的旋鈕約每秒 0.003°。
+FRICTION_SOLREF, FRICTION_SOLIMP = "0.003 1", "0.9999 0.9999 0.001"
 STAND_IN, VISUAL, COLLIDE, SCENERY = "1", "2", "3", "5"     # geom group：有 CAD 時的簡化桿件（預設不顯示）、簡化外形、碰撞、情境（另外畫，不由 mjviser 顯示）
 BIG, MANY = 10.0, 60          # 道具會碰到的 CAD 實體：至少這麼大（mm）、每個零件最多幾塊
 
@@ -130,6 +132,12 @@ class Physics:
         for i in self._hold.values():
             self.data.eq_active[i] = 0
         self.hold(**self._kept)
+
+    @property
+    def unstable(self) -> bool:
+        """數值發散了嗎？發散時 MuJoCo 會自己重設，之後的位置都不能看。"""
+        W = mujoco.mjtWarning
+        return any(self.data.warning[w].number for w in (W.mjWARN_BADQPOS, W.mjWARN_BADQVEL, W.mjWARN_BADQACC))
 
     def _interlock(self):
         """interlocks：極限跟著其他關節的位置變。"""
@@ -276,6 +284,8 @@ class Physics:
             a = dict(name=n, type="hinge" if j.type == "revolute" else "slide", axis=_s(mech._ax[n]),
                      pos=_s((np.array(j.at) - o) * U.M), damping=_s(U.damping_to_si(j.type, j.damping.value)),
                      frictionloss=_s(U.friction_to_si(j.type, j.friction.value)), solreflimit=SOLREF, solimplimit=SOLIMP)
+            a |= dict(solreffriction=FRICTION_SOLREF, solimpfriction=FRICTION_SOLIMP,
+                      armature=_s(U.armature(U.damping_to_si(j.type, j.damping.value), TIMESTEP)))
             rng = mech._range.get(n)                   # 會動的關節都有極限；continuous 除外
             if rng and rng[0] < rng[1] and j.stop_model == "limit":
                 a["range"] = _s([U.joint_to_si(j.type, v) for v in rng])

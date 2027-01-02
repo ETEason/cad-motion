@@ -9,7 +9,7 @@ license: MIT
 來源：[ETEason/cad-motion](https://github.com/ETEason/cad-motion)。下面的 `cad-motion` 都是指：
 
 ```bash
-uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.0.zip" cad-motion
+uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/ETEason/cad-motion/archive/refs/tags/v0.7.1.zip" cad-motion
 ```
 
 需要 [uv](https://docs.astral.sh/uv/)。第一次會下載套件（幾百 MB），之後用快取，不會裝進系統或專案。沒有網路時在 `uvx` 後面加 `--offline`。
@@ -69,7 +69,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
 3. **檢查**，有錯先照訊息改（會指出零件和欄位）：
    ```bash
    cad-motion check mechanism.toml       # 名稱、轉軸和 CAD 的孔對不對得上、能不能求解、重量、假設值、漏掉的零件
-   cad-motion limits mechanism.toml      # 用 CAD 找每個驅動真的會碰到東西的位置，核對寫的極限；結束碼 2＝極限太寬。印出「就開始接觸」時，極限寫那個數字
+   cad-motion limits mechanism.toml      # 用 CAD 找每個驅動真的會碰到東西的位置，核對寫的極限；結束碼 2＝極限太寬。印出「就開始接觸」時，極限寫那個數字再往裡面收一點
    cad-motion solve mechanism.toml       # 印出整段範圍的量測值；拿幾個點和手算或原始碼比
    ```
 4. **干涉和動畫**（要寫 `[motions]`）：
@@ -77,6 +77,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    cad-motion clearance mechanism.toml   # 報告在設定檔旁的 out/；結束碼 2＝有干涉
    cad-motion animate mechanism.toml     # 輸出 GLB 動畫：out/<動作>.glb
    ```
+   `--out` 可以給檔名，也可以給資料夾（`--out 新版/`）。同一個資料夾有兩份設定檔時，各用一個資料夾，才不會互相覆蓋。
    GLB 照 cad skill「Show the model」的方法開給使用者看，在「動畫」選組態、按播放。每個組態一段，走到底會倒著播回來；STL 零件也可以。
    要自己看某個姿勢的樣子，開 `view` 用 `poses` 切換再截圖；Viewer 的 GLB 截圖指令只畫起始姿勢。
    Viewer 開的 GLB 是網格，量尺寸要開原本的 STEP。用 0.7 版輸出的「STEP＋.animation.js」舊動畫，新版 Viewer 打得開但不會動，重跑一次 `animate` 即可。
@@ -85,6 +86,7 @@ uvx --managed-python --python 3.13 --from "cad-motion[cad] @ https://github.com/
    cad-motion view mechanism.toml --port 8090      # http://127.0.0.1:8090
    ```
    滑桿兩端會自動等於**目前**的物理極限，跟著其他滑桿即時變；現在不能動的滑桿不顯示，下面用 🔒 寫原因。
+   物理模式裡放手會不會掉，要和實物一樣：自鎖的蝸桿、螺桿、夾緊的關節要寫 `friction`（撐得住的扭矩），不寫就是完全沒有摩擦。確定不會動的驅動也可以寫 `hold = true`，但就不能用滑鼠拖它。
    所以極限和 `stops`、`note` 的原因寫對，畫面就不會出現拉得到卻做不到的位置；不要另外寫死滑桿範圍。
    告訴使用者：游標放在滑桿上可以用滾輪調（Shift 一次一小格）；點一下 3D 畫面後，方向鍵才是轉視角；說明停在名稱上才出現，調的時候不會跳出來。
 
@@ -119,6 +121,7 @@ cad-motion update mechanism.toml --watch      # 一直開著：STEP 或設定檔
 | 2 | 有干涉、極限太寬，或有新零件沒歸類 | 動畫已更新，可以打開看是哪裡撞到；改模型，或把新零件加進 `labels` |
 | 3 | 轉軸移走了，**什麼都沒重做** | 舊動畫還在但已經過期。先問清楚是不是故意改的，再照訊息改 `at`，同一點的 `loops`、`measures`、`collision` 一起改 |
 
+- 工具升級後第一次跑 `update` 會全部重做，因為舊版算的數字可能不同（0.6 以前，行程兩端的最小間隙會報得偏大）。只改情境、眼睛不會重做。
 - 大組合件的 `clearance`、`update` 可能用到 4～8 GB 記憶體。會自動排隊、少開子程序，但不要自己同時開好幾個，也不要和其他重的建置一起跑。
 - 只核對轉軸，靠的是和軸線同軸的圓柱面。滑軌方向、`measures` 的點、眼睛和情境的位置不會核對；訊息說「找不到同軸的圓柱面」的，要自己對原始碼。
 - 計算頁的公式和尺寸不會跟著模型改；模型尺寸有變時，`calc.py` 要另外核對。
@@ -173,6 +176,8 @@ cad-motion calc calc.py --print --set angle=120 r=30         # 只印數值；�
 | 一開始就報干涉 | 本來就壓在一起的配合，寫進 `[[clearance.expected]]` 並註明原因；先確認不是模型真的重疊 |
 | 物理模式掉下去穿過止擋 | `stop_model = "contact"` 但沒寫 `collision` |
 | 鋁管太重 | CAD 畫成實心；在 `[[materials]]` 用 `kg_each` 寫實際重量 |
+| 「物理模擬不穩定，已停止」 | 很輕的零件設了很大的阻尼；改設在減速後的輸出端，或設小一點 |
+| 百葉窗、窗簾關了房間還是亮 | 沒有指定窗戶位置；寫 `window = { at, size }`，那面牆才會擋住日光 |
 | 情境畫面不順 | 看網頁的電腦沒開硬體加速，或顯示晶片太舊；情境選「無」就不畫影子和背景 |
 | port 被占用 | 換 `--port`；不要停掉不是自己啟動的服務 |
 | 遠端看不到網頁 | 服務只綁 127.0.0.1；用 VS Code 的 port forwarding 或 `ssh -L` |

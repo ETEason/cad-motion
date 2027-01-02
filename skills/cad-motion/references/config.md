@@ -22,7 +22,7 @@ density = { g_cm3 = 1.27, basis = "assumed", note = "PETG 實心" }
 # mass = { kg = 0.25, basis = "measured" }    # 或寫總重；和 density 都沒有時用 [[materials]]
 com = [0, 61, 1740]                           # 重心；省略＝由 CAD 算。沒有 CAD 又要跑物理時要寫
 color = "#F28C28"
-look = "plastic"                              # 質感：plastic、metal、wood、cloth、ceramic；只影響顯示
+look = "plastic"                              # 質感：plastic、metal、wood、cloth、ceramic、wall（房間的牆）；只影響顯示
 visual = [{ cylinder = [5, 100], at = [0, 0, 50], axis = [0, 0, 1] }]      # 沒有 CAD 時的簡化外形：box = [三邊全長] 或 cylinder = [半徑, 長]
 collision = [                                 # 省略＝不碰撞。軸和孔用關節表示，不要做成碰撞
   { box = [20, 10, 5], at = [0, 0, 0] },
@@ -50,7 +50,7 @@ stops = ["根部止擋", "碰到底座"]              # 下限、上限各是什
 continuous = false                            # true：真的能一直轉、沒有止擋（只給 revolute）；從動的可以不寫 range，有驅動的 range 只當滑桿最寬的範圍
 lock = 0                                      # 鎖在這個值（例如調好長度的伸縮桿）；組態可以改
 stop_model = "limit"                          # limit：到 range 就停；contact：用 collision 形狀擋
-friction = { value = 20, basis = "assumed" }  # N·mm；slider 是 N。也可只寫數字
+friction = { value = 20, basis = "assumed" }  # N·mm；slider 是 N。也可只寫數字。負載小於它就撐得住；自鎖的蝸桿寫在旋鈕那一端，要大於「負載 ÷ 減速比」
 damping = 2                                   # N·mm·s/度；slider 是 N·s/mm
 
 [[loops]]                                     # 樹接不完的接點，兩個零件在這裡重合
@@ -77,7 +77,7 @@ note = "支臂撞腳架"
 [drives.fold]                                 # 畫面上的滑桿；數量＝機構的自由度
 joint = "hinge"
 label = "收折"
-hold = false                                  # true：物理模式中不放開
+hold = false                                  # true：物理模式中固定在目前的值，推不動也拖不動
 [setups."長桿"]                               # 同一機構的不同狀態
 lock = { tube = 30 }
 drive_range = { fold = [0, 85] }              # 不能超出關節的 range；兩個數相同＝固定不動
@@ -134,7 +134,7 @@ background = "#2B2F36"
 [scene]
 use = "room"                                  # 打開頁面時用哪個：none、desk（書桌）、room（房間）；畫面上可以換
 light = "day"                                 # day（白天）、on（開燈）、off（關燈：只剩發光的畫面照亮四周）
-window = { at = [0, 45, 500], size = [600, 1100] }     # 窗戶的中心和寬、高；貼到最近的牆，沒寫 space 時牆會移到那裡。外框往室內凸約 40，寬高各多 46
+window = { at = [0, 45, 500], size = [600, 1100] }     # 窗戶的中心和寬、高；貼到最近的牆，沒寫 space 時牆會移到那裡。外框往室內凸約 40，寬高各多 46；那面牆會擋日光，只有窗洞透光。左右兩扇、直框要自己用 scene.models 放
                                               # true＝自動放在最空的牆；false＝沒有窗戶，也就沒有白天
 floor = 0                                     # 房間地板的高度；省略＝機構最低的地方。書桌一定貼著機構最低點
 height = 2600                                 # 天花板離地板；省略＝自動

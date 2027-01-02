@@ -2,7 +2,7 @@
 
 轉軸：在 CAD 裡找和關節同軸的圓柱面。上次有、這次不見了，代表孔移走了，設定檔的 at 也要跟著改，
 這時停下來，不重做任何東西（用錯的轉軸做出來的動畫和干涉結果都不能信）。
-上次的狀態記在設定檔旁的 out/update.json；模型和設定都沒變就不重做。
+上次的狀態記在輸出資料夾（預設是設定檔旁的 out/）的 update.json；模型和設定都沒變就不重做。
 """
 
 from __future__ import annotations
@@ -12,7 +12,9 @@ import json
 import subprocess
 import sys
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -192,7 +194,7 @@ def _run(*args):
     return r.returncode, r.stdout, r.stderr, time.time() - t
 
 
-def update(path, motions=None, setup=None, device="auto", force=False, log=print) -> int:
+def update(path, motions=None, setup=None, device="auto", force=False, log=print, out=None) -> int:
     """結束碼：0 都沒問題；1 設定或檔案有錯；2 有干涉、極限太寬或有零件沒歸類；3 轉軸移走了，沒有重做。"""
     path = Path(path)
     cfg = load(path)
@@ -203,8 +205,8 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
         raise ConfigError(f"沒有動作「{bad[0]}」；有的是 {', '.join(cfg.motions)}")
     if setup and setup not in cfg.setups:
         raise ConfigError(f"沒有組態「{setup}」；有的是 {', '.join(cfg.setups) or '（沒有寫 [setups]）'}")
-    out = cfg._dir / "out"
-    out.mkdir(exist_ok=True)
+    out = Path(out) if out else cfg._dir / "out"
+    out.mkdir(parents=True, exist_ok=True)
     store = out / "update.json"
     try:
         old = json.loads(store.read_text(encoding="utf-8"))
@@ -220,7 +222,10 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
 
     diff = compare_shapes(now, old["shapes"]) if old else {}
     files = [out / f"{a}{m}{b}" for m in motions for a, b in (("clearance_", ".md"), ("", ".glb"))]
-    key = {"config": hashlib.sha256(path.read_bytes()).hexdigest(), "motions": motions, "setup": setup}
+    look = ("scene", "eyes", "scenarios", "view")          # 只影響畫面的：改了不用重做
+    data = {k: v for k, v in tomllib.loads(path.read_text(encoding="utf-8")).items() if k not in look}
+    key = {"config": hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest(), "motions": motions, "setup": setup,
+           "tool": version("cad-motion")}                  # 工具升級後，舊版算的結果要重做
     if not force and old.get("key") == key and not any(diff.values()) and old["left"] == left and all(f.exists() for f in files):
         log("模型和設定都沒變，不用重做。上次的結果：\n" + old["text"])
         return old["code"]
@@ -253,9 +258,9 @@ def update(path, motions=None, setup=None, device="auto", force=False, log=print
     mb = free_mb()                                         # 記憶體少就一件一件來
     with ThreadPoolExecutor(1) as heavy, ThreadPoolExecutor(1) as other:
         light = other if mb and mb > ROOM_MB else heavy
-        anim = {m: light.submit(_run, "animate", path, "--motion", m, *one) for m in motions}
+        anim = {m: light.submit(_run, "animate", path, "--motion", m, "--out", out / f"{m}.glb", *one) for m in motions}
         lim = {s: light.submit(_run, "limits", path, *(["--setup", s] if s else [])) for s in used}
-        clr = {m: heavy.submit(_run, "clearance", path, "--motion", m, "--device", device, *one) for m in motions}
+        clr = {m: heavy.submit(_run, "clearance", path, "--motion", m, "--out", out / f"clearance_{m}.md", "--device", device, *one) for m in motions}
     failed = [f"{what}：{f.result()[2].strip()[-400:]}" for what, d in (("動畫", anim), ("極限", lim), ("干涉", clr)) for f in d.values() if f.result()[0] not in (0, 2)]
     if failed:
         log("✗ 沒有做完：\n  " + "\n  ".join(failed))

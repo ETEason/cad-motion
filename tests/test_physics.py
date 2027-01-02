@@ -123,3 +123,34 @@ def fall_time(cfg, setup, drive, start, axis):
 def test_fall_time_matches_energy_from_exact_solver():
     expect, got = fall_time(crank(), "正常", "crank", 60, (0, 1, 0))
     assert got == pytest.approx(expect, abs=0.002)
+
+
+def geared(kg=0.012, r=12, **knob):
+    """偏心的葉片（重力約 47 N·mm）＋ 12:1 的旋鈕。"""
+    return Physics(Mechanism(parse({"schema": 1, "name": "t",
+        "parts": {"base": {"fixed": True}, "slat": {"mass": {"kg": 0.12}, "com": (0, -40, 0), "visual": [{"box": (400, 80, 4), "at": (0, -40, 0)}]},
+                  "knob": {"mass": {"kg": kg}, "com": (-200, 0, 60), "visual": [{"cylinder": (r, 10), "at": (-200, 0, 60), "axis": (0, 1, 0)}]}},
+        "joints": {"slat": dict(type="revolute", parent="base", child="slat", at=(0, 0, 0), axis=(1, 0, 0), range=(-10, 80)),
+                   "knob": dict(type="revolute", parent="base", child="knob", at=(-200, 0, 60), axis=(0, -1, 0), range=(-120, 960), **knob)},
+        "couplings": [{"joint": "knob", "terms": {"slat": 12}}], "drives": {"a": {"joint": "slat"}}})))
+
+
+def test_joint_friction_holds_a_load():
+    """自鎖：旋鈕摩擦 12 N·mm 經過 12:1 撐得住 47，3 秒內不能滑；3 N·mm 撐不住，掉到重力做的功等於摩擦耗掉的能量為止。"""
+    hold, slip = geared(friction=12), geared(friction=3)
+    for p in (hold, slip):
+        p.step(3000)
+    a = np.radians(slip.joints()["slat"])
+    assert abs(hold.joints()["slat"]) < 0.05 and a > 1
+    assert 0.12 * 9.81 * 40 * np.sin(a) == pytest.approx(3 * 12 * a, rel=0.01)
+
+
+@pytest.mark.parametrize("damping", [0.1, 0.5, 5])
+def test_heavy_damping_on_a_light_knob_is_stable(damping):
+    """等速往下：速度＝扭矩 ÷（阻尼 × 12²）。"""
+    p = geared(0.002, 4, damping=damping)
+    p.step(1000)
+    a = p.joints()["slat"]
+    p.step(200)
+    want = 0.12 * 9.81 * 40 * np.cos(np.radians(a)) / (damping * 144)
+    assert not p.unstable and (p.joints()["slat"] - a) / 0.2 == pytest.approx(want, rel=0.03)

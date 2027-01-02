@@ -134,3 +134,19 @@ def test_coloured_step_can_be_sent_to_workers(tmp_path):
     case(tmp_path, {"wall": a, "block": b}, range="[0, 20]")
     for x in load_bodies(load(tmp_path / "m.toml")):
         assert pickle.loads(pickle.dumps(x.solid)).volume == pytest.approx(x.solid.volume)
+
+
+def test_report_lists_each_contact_separately(tmp_path):
+    """兩端各有一個擋塊剛好貼到：要寫成兩段，不能寫成全程貼著。輸出位置可以給資料夾。"""
+    from cad_motion.cli import main
+    w = bd.Compound(children=[solid((10, 40, 40), (-20, 0, 0)), solid((10, 40, 40), (40, 0, 0))])
+    a, b = w.children
+    a.label, b.label = "wall a", "wall b"
+    k = solid((30, 10, 10), (0, 0, 0))
+    bridge = solid((60, 4, 4), (10, 30, 0))
+    case(tmp_path, {"wall": bd.Solid(a.fuse(b, solid((70, 4, 40), (10, 21, 0))).solids()[0].wrapped), "block": k}, range="[0, 20]")
+    assert main(["clearance", str(tmp_path / "m.toml"), "--out", str(tmp_path / "new")]) == 0
+    text = (tmp_path / "new" / "clearance_go.md").read_text(encoding="utf-8")
+    line = next(x for x in text.splitlines() if x.startswith("| ") and " ～ " in x)
+    assert line.count(" ～ ") == 2 and "d 0.00 ～" in line and "～ d 20.00" in line
+    assert (tmp_path / "new" / "clearance_go.json").is_file()

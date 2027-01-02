@@ -551,12 +551,20 @@ def report(results: list[Result], cfg: Config) -> str:
             L += ["", f"間隙小於 {c.near:g} mm、沒有碰到：", "", "| 零件 | 最小間隙 mm | 姿勢 | 取樣點之間 |", "|---|---|---|---|"]
             for p in near:
                 u = p.unproven
-                s = "已證明不會碰到" if not len(u) and not len(p.touching) else f"沒能證明的有 {len(u) + len(p.touching)} 段，最多可能穿入 {max(0.0, TOUCH - float(p.rows[:, 3].min())):.3f} mm"
+                deep = max(0.0, TOUCH - float(p.rows[:, 3].min()))
+                s = ("已證明不會碰到" if not len(u) and not len(p.touching) else "最多可能穿入不到 0.001 mm，可以不管" if deep < 0.001
+                     else f"沒能證明的有 {len(u) + len(p.touching)} 段，最多可能穿入 {deep:.3f} mm")
                 L.append(f"| {p.a.name} × {p.b.name} | {p.gap:.3f} | {rt.say(p.gap_at)} | {s} |")
         touch = [p for p in ok if p.gap <= 1e-6]
         if touch:
             L += ["", "貼著接觸（間隙 0，重疊體積沒超過門檻）：", "", "| 零件 | 接觸範圍 | 最大重疊 mm³ | 相鄰取樣點之間最多可能再穿入 mm |", "|---|---|---|---|"]
             for p in touch:
-                T = p.touching
-                L.append(f"| {p.a.name} × {p.b.name} | {rt.say(T[0, 0])} ～ {rt.say(T[-1, 1])} | {max(p.volumes.values(), default=0):.3f} | {p.between:.3f} |")
+                T, runs = p.touching, []
+                for a, b in T[:, :2]:                              # 相連的取樣區間併成一段
+                    if runs and a <= runs[-1][1] + 1e-9:
+                        runs[-1][1] = b
+                    else:
+                        runs.append([a, b])
+                span = "；".join(f"{rt.say(a)} ～ {rt.say(b)}" for a, b in runs[:4]) + (f"…共 {len(runs)} 段" if len(runs) > 4 else "")
+                L.append(f"| {p.a.name} × {p.b.name} | {span} | {max(p.volumes.values(), default=0):.3f} | {p.between:.3f} |")
     return "\n".join(L) + "\n"

@@ -328,6 +328,18 @@ def _window(c, inward, w, h, night, plain=False):
     return Item("窗", [view, *M], shadow=False)
 
 
+def _shade(wall, c, size, floor, top):
+    """窗戶那面牆的外側：擋住日光，只留窗洞。百葉窗、窗簾關起來，房間才會暗。室內看不到它。"""
+    n, o, u, long = wall
+    side, mid = np.cross([0, 0, 1.0], n), o + u / 2
+    x, (w, h), M = (c - mid) @ side, size, []
+    for x0, x1, z0, z1 in ((-long / 2, x - w / 2, floor, top), (x + w / 2, long / 2, floor, top), (x - w / 2, x + w / 2, floor, c[2] - h / 2), (x - w / 2, x + w / 2, c[2] + h / 2, top)):
+        if x1 - x0 > 1 and z1 - z0 > 1:
+            at = mid + side * (x0 + x1) / 2 - 40 * n
+            M.append(_oriented((x1 - x0, 40, z1 - z0), np.array([at[0], at[1], (z0 + z1) / 2]), side, color="#EAE4D9", finish="wall"))
+    return Item("牆外側", M, shadow=True)
+
+
 def _oriented(size, at, side, **k):
     """寬沿 side 的方塊。"""
     m = _box(size, r=3, **k)
@@ -464,6 +476,8 @@ def _room(lo, hi, floor, back, right, space, height, lamp, has_window, light, bu
         n, o, *_ = min(walls, key=lambda w: abs((at - w[1]) @ w[0]))
         window = at - ((at - o) @ n) * n
         items.append(_window(window, n, *fixed.size, light != "day", plain=True))
+        items.append(_shade(walls[[w[0] is n for w in walls].index(True)], window, fixed.size, floor, top))
+        next(i for i in items if i.name == "天花板").shadow = True      # 主光比天花板高，不擋的話會從上面漏進來
     elif has_window:
         n, o, u, long = min(walls, key=clear)
         wide, tall = min(1500.0, 0.7 * long), 1200.0

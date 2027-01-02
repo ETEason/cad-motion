@@ -11,7 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr,
 Vec3 = tuple[float, float, float]
 Range = tuple[float, float]
 Basis = Literal["measured", "catalog", "assumed"]
-Look = Literal["plastic", "metal", "wood", "cloth", "ceramic"]          # 質感，只影響顯示
+Look = Literal["plastic", "metal", "wood", "cloth", "ceramic", "wall"]          # 質感，只影響顯示
 
 
 class ConfigError(ValueError):

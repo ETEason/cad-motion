@@ -18,11 +18,22 @@ def outdir(cfg) -> Path:
     return d
 
 
+def target(cfg, out, name: str) -> Path:
+    """--out 可以是檔名，也可以是資料夾（裡面用預設的檔名）。"""
+    if not out:
+        return outdir(cfg) / name
+    p = Path(out)
+    if p.is_dir() or out.endswith(("/", "\\")) or not p.suffix:
+        p = p / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def clearance(cfg, a) -> int:
     from .interference import report, run, summary
     motion = a.motion or next(iter(cfg.motions), "")
     res = run(cfg, motion, [a.setup] if a.setup else None, a.device, lambda s: print(s, file=sys.stderr, flush=True))
-    out = Path(a.out) if a.out else outdir(cfg) / f"clearance_{motion}.md"
+    out = target(cfg, a.out, f"clearance_{motion}.md").with_suffix(".md")
     out.write_text(report(res, cfg), encoding="utf-8")
     out.with_suffix(".json").write_text(json.dumps(summary(res), ensure_ascii=False, indent=1), encoding="utf-8")
     print(report(res, cfg))
@@ -121,9 +132,11 @@ def main(argv=None) -> int:
             p.add_argument("--port", type=int, default=8090)
         if name == "limits":
             p.add_argument("--at", nargs="+", metavar="驅動=數字", help="其他驅動先放在哪裡；預設是起始姿勢")
+        if name == "update":
+            p.add_argument("--out", help="輸出的資料夾；預設在設定檔旁的 out/。同一個資料夾有兩份設定檔時，要各用一個")
         if name in ("clearance", "animate"):
             p.add_argument("--motion", help="動作名稱；預設第一個")
-            p.add_argument("--out", help="輸出位置；預設在設定檔旁的 out/" + ("。副檔名 .step 是給 text-to-cad 0.7 的舊 Viewer" if name == "animate" else ""))
+            p.add_argument("--out", help="輸出的檔名，或資料夾（裡面用預設檔名）；預設在設定檔旁的 out/" + ("。副檔名 .step 是給 text-to-cad 0.7 的舊 Viewer" if name == "animate" else ""))
         if name == "update":
             p.add_argument("--motion", nargs="+", help="只做這幾段動作；預設全部")
             p.add_argument("--watch", action="store_true", help="一直開著，模型或設定檔一存檔就重做")
@@ -143,7 +156,7 @@ def main(argv=None) -> int:
             return calc(a)
         if a.cmd == "update":
             from .update import update, watch
-            kw = {"motions": a.motion, "setup": a.setup, "device": a.device, "force": a.force, "log": lambda s: print(s, flush=True)}
+            kw = {"motions": a.motion, "setup": a.setup, "device": a.device, "force": a.force, "out": a.out, "log": lambda s: print(s, flush=True)}
             return watch(a.config, **kw) if a.watch else update(a.config, **kw)
         cfg = load(a.config)
         if a.cmd == "check":
@@ -172,7 +185,7 @@ def main(argv=None) -> int:
         elif a.cmd == "animate":
             from .animate import export
             motion = a.motion or next(iter(cfg.motions), "")
-            print("已輸出", export(cfg, motion, a.setup, Path(a.out) if a.out else outdir(cfg) / f"{motion}.glb"))
+            print("已輸出", export(cfg, motion, a.setup, target(cfg, a.out, f"{motion}.glb")))
         else:
             from .viewer import view
             view(cfg, a.port, a.setup)

@@ -186,3 +186,15 @@ terms = { k = 0.02 }
 ''', encoding="utf-8")
     down, up = search(load(f), None, grid=5).ways
     assert (down.at, up.at) == (pytest.approx(-750, abs=3), pytest.approx(1250, abs=3)) and "wall R" in up.why
+
+
+def test_limits_name_the_part_that_touches_first(tmp_path, capsys):
+    """小擋塊先貼到，走到大平面相碰才累積到 1 mm³：兩個都要說。"""
+    from cad_motion.cli import main
+    bd = pytest.importorskip("cadgen").build123d
+    slab(tmp_path, 25)
+    box = lambda l, s, at: (b := bd.Solid.make_box(*s).moved(bd.Location(tuple(p - q / 2 for p, q in zip(at, s)))), setattr(b, "label", l))[0]
+    bd.export_step(bd.Compound(children=[box("wall stop", (4.06, 1, 1), (31.97, 0, 4)), box("wall R", (4, 40, 40), (32, 0, 0)), box("wall L", (4, 40, 40), (-22, 0, 0)), box("block", (10, 10, 10), (0, 0, 0))], label="t"), str(tmp_path / "t.step"))
+    main(["limits", str(tmp_path / "m.toml")])
+    line = next(x for x in capsys.readouterr().out.splitlines() if "往上" in x)
+    assert "碰到 wall R × block" in line and "24.96 mm 就開始接觸（wall stop × block）" in line

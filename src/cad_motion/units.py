@@ -24,5 +24,10 @@ def friction_to_si(kind: str, value: float) -> float:
     return value * (N_M if kind == "revolute" else 1.0)
 
 
+def armature(damping: float, step: float) -> float:
+    """阻尼很大、零件很輕（旋鈕）時，一步就煞停，迴路和齒比的約束跟不上會發散。補一點等效慣量：時間常數是半步，看不出差別。SI。"""
+    return damping * step / 2
+
+
 def damping_to_si(kind: str, value: float) -> float:
     return value * (ROT_DAMPING if kind == "revolute" else LIN_DAMPING)

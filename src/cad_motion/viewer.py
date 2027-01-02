@@ -477,6 +477,8 @@ class App:
             return self._background(arg)
         if kind == "setup" and arg == self.mech.setup_name:
             return                                     # 程式自己改了下拉選單，不是使用者選的
+        if kind == "mode" and arg == self.physics_on:
+            return                                     # 同上，程式自己改了勾選
         if kind == "eye":
             return self.eyes.go(arg[0], self._eye(arg[1]), M)
         if kind == "light":
@@ -633,6 +635,11 @@ class App:
                 self.pert.step(self.phys.data, paused=False)
                 self.phys.step()
                 self.budget -= TIMESTEP
+            if self.phys.unstable:                     # 發散後的位置都是假的，不要繼續畫
+                self.pert.clear()
+                self.phys.reset(self.mech.pose)
+                self.set_mode(False)
+                self.status = "⚠ 物理模擬不穩定，已停止。多半是很輕的零件設了很大的阻尼或摩擦；改設在減速後的輸出端"
             self.dirty = True
         else:
             self.pert.clear()                          # 姿勢模式不接受拖拉
