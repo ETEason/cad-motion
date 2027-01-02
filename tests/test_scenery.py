@@ -149,6 +149,7 @@ def test_sunlight_only_comes_through_the_window():
     sun = s.window - s.inward * 1500 + (0, 0, 1500)                                  # 同 scenery.light
     (x0, y0), (x1, y1) = s.space
     P = np.array([(x, y, z) for x in np.linspace(x0 + 20, x1 - 20, 15) for y in np.linspace(y0 + 20, y1 - 20, 15) for z in (-890, 200, s.top - 30)])
+    P = np.concatenate([P, [(x, y, z) for x in (x0 + 1, x1 - 1) for y in np.linspace(y0, y1 - 1, 90) for z in np.linspace(-899, s.top - 1, 90)]])     # 側牆：牆和天花板之間不能有縫
     d = P - sun
     a, b, c = T[:, 0] - sun, T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]                      # 太陽到每一點的線段穿過哪些三角形
     n = np.cross(b, c)
@@ -157,7 +158,9 @@ def test_sunlight_only_comes_through_the_window():
         h = k[..., None] * d[:, None] - a
         u, v = ((x * n).sum(-1) / (n * n).sum(-1) for x in (np.cross(h, c), np.cross(b, h)))
         dark = ((k > 0) & (k < 1) & (u >= 0) & (v >= 0) & (u + v <= 1)).any(1)
-    cross = sun + d * ((45 + 40 - sun[1]) / d[:, 1])[:, None]
+    cross = sun + d * ((45 + 28 - sun[1]) / d[:, 1])[:, None]
     gap = np.maximum(abs(cross[:, 0]) - 300, abs(cross[:, 2] - 500) - 550)
     sure = abs(gap) > 40                                                            # 牆有厚度，窗洞邊緣不算
-    assert (dark == (gap > 0))[sure].all() and 5 < (~dark).sum() < len(P) / 2
+    assert (dark == (gap > 0))[sure].all() and 5 < (~dark[:675]).sum() < 300
+    lit = scenery.build("room", (-250, -100, 0), (250, 0, 1000), (0.5, -1, 0.4), floor=-900, window=w, light="on")
+    assert not any(i.name == "牆外側" for i in lit.items)                             # 晚上沒有太陽：不放，免得在牆上留下影子的條紋
